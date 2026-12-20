@@ -28,3 +28,25 @@ Run the tests:
 ```sh
 uv run pytest
 ```
+
+## Agent / CLI interface
+
+Agents and scripts work with tasks through CLI subcommands (bare `flan`
+still launches the TUI). Commands discover the governing `flan.toml` from
+the working directory:
+
+```sh
+flan list [--json] [--all] [--status new|implemented|complete]
+flan show <task-id> [--json]
+flan implement <task-id> <commit-hash>   # mark implemented, record commit
+flan restart <task-id>                   # back to new
+```
+
+Task statuses run `new` → `implemented` → `complete`. Agents may move
+tasks between `new` and `implemented`; only the human marks `complete`
+(TUI key `c`) — the CLI intentionally offers no command for it. Flan
+files are machine-written only: never hand-edit them.
+
+A Vibe skill at `skills/flan/SKILL.md` (symlinked into `~/.vibe/skills/`)
+teaches agents this workflow. See [docs/design.md](docs/design.md) for
+the full decision record.
