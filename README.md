@@ -14,6 +14,9 @@ Enter the nix devshell (provides Python 3.14 and uv):
 nix develop
 ```
 
+Or, if you use [direnv](https://direnv.net/), run `direnv allow` once and the
+devshell loads automatically when you enter the directory.
+
 Run the app:
 
 ```sh
