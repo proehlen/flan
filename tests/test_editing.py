@@ -13,7 +13,7 @@ from typing import Callable
 
 import pytest
 from rich.text import Text
-from textual.widgets import Input, OptionList, Static, Tree
+from textual.widgets import Input, OptionList, Static, TextArea, Tree
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp
@@ -121,7 +121,11 @@ async def _fill_task_form(pilot, app: FlanApp, **fields: str) -> None:
     screen = app.screen
     assert isinstance(screen, TaskFormModal)
     for field_id, value in fields.items():
-        screen.query_one(f"#{field_id}", Input).value = value
+        widget = screen.query_one(f"#{field_id}")
+        if isinstance(widget, TextArea):
+            widget.text = value
+        else:
+            widget.value = value
     await pilot.press("enter")
     await _settle(pilot)
 
@@ -174,6 +178,28 @@ async def test_add_task_via_ui(tmp_path: Path) -> None:
         assert task.node == root.id
         assert task.description == "First pass"
         assert task.target_date == date(2025, 6, 1)
+
+
+async def test_add_task_with_multiline_description(tmp_path: Path) -> None:
+    """Description field accepts line breaks and persists them."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(
+            pilot,
+            app,
+            label="Write docs",
+            description="Line one\nLine two\nLine three",
+        )
+
+        saved = load(tmp_path / "flan.toml")
+        task = next(t for t in saved.tasks.values() if t.label == "Write docs")
+        assert task.description == "Line one\nLine two\nLine three"
 
 
 async def test_add_task_empty_label_shows_error_and_stays_open(tmp_path: Path) -> None:

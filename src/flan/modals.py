@@ -17,7 +17,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, OptionList, Select, Static
+from textual.widgets import Button, Input, Label, OptionList, Select, Static, TextArea
 from textual.widgets.option_list import Option
 
 from flan.model import Task, TaskStatus
@@ -106,11 +106,18 @@ class TaskFormResult:
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
     """Add/edit form for a task: label, description, target date, status.
 
-    Enter (in any field) or the Save button submits; Escape cancels.
+    Enter in a single-line field (label, target date) or the Save button
+    submits; Enter in the description TextArea inserts a newline.
+    Escape cancels.
     """
 
     CSS = DIALOG_CSS + """
 TaskFormModal { align: center middle; }
+#description {
+    height: 6;
+    border: solid $secondary;
+    margin-bottom: 1;
+}
 """
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
@@ -136,7 +143,7 @@ TaskFormModal { align: center middle; }
             yield Label("Label")
             yield Input(value=self._label, id="label")
             yield Label("Description (optional)")
-            yield Input(value=self._description, id="description")
+            yield TextArea(self._description, id="description", soft_wrap=True)
             yield Label("Target date, YYYY-MM-DD (optional)")
             yield Input(value=self._target_date, id="target-date")
             yield Label("Status")
@@ -176,7 +183,7 @@ TaskFormModal { align: center middle; }
             except ValueError:
                 error.update("Target date must be a date like 2025-06-01")
                 return
-        description = self.query_one("#description", Input).value.strip() or None
+        description = self.query_one("#description", TextArea).text.strip() or None
         status = self.query_one("#status", Select).value
         self.dismiss(TaskFormResult(label, description, target_date, status))
 
