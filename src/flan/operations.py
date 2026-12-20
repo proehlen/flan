@@ -867,6 +867,243 @@ def _recompute_path_for_parent(
 
 
 # ---------------------------------------------------------------------------
+# Move (cut/paste) operations
+# ---------------------------------------------------------------------------
+
+
+def _recompute_path_for_move(
+    node: Node,
+    source_file_dir: Path,
+    target_file_dir: Path,
+) -> str | None:
+    """Recompute a node's path when moving between files.
+
+    Converts the path from relative-to-source to relative-to-target.
+    Raises PlacementError if the absolute path falls outside the target
+    file's directory (the move would place the node outside the governed
+    region).
+    """
+    if node.path is None:
+        return None
+    old_abs = (source_file_dir / node.path).resolve()
+    try:
+        return str(old_abs.relative_to(target_file_dir.resolve()))
+    except ValueError:
+        raise PlacementError(
+            f"Node '{node.label}' ({node.id[:8]}) path '{node.path}' resolves "
+            f"outside the target file's directory {target_file_dir} — "
+            f"cross-file moves must stay within the governed region"
+        )
+
+
+def move_task(
+    source_file: FlanFile,
+    task_id: str,
+    target_file: FlanFile,
+    target_node_id: str,
+) -> Task:
+    """Move a task to a different parent node, possibly in a different file.
+
+    Same-file move (source_file.path == target_file.path): updates the
+    task's node pointer in place. The caller should pass the same FlanFile
+    object as both source and target.
+
+    Cross-file move: removes the task from source_file and adds it to
+    target_file. Boundary validation ensures no dependency edges are
+    stranded. ID collisions in the target file are refused.
+
+    Returns the moved task (now belonging to target_file).
+
+    Raises:
+        OperationError: if the task or target node is not found, or an ID
+            collision occurs.
+        BoundaryViolationError: if the move would strand dependency edges.
+        ValidationError: if either file would be invalid after the move.
+    """
+    if task_id not in source_file.tasks:
+        raise OperationError(f"Task {task_id} not found in source file")
+    if target_node_id not in target_file.nodes:
+        raise OperationError(f"Target node {target_node_id} not found in target file")
+
+    task = source_file.tasks[task_id]
+    same_file = source_file.path == target_file.path
+
+    if same_file:
+        task.node = target_node_id
+        _validate_after(source_file)
+        return task
+
+    # Cross-file move
+    # Boundary check: moving this task must not strand dependency edges
+    _check_boundary(source_file, {task_id})
+
+    # ID collision check
+    if task_id in target_file.tasks or task_id in target_file.nodes:
+        raise OperationError(
+            f"ID collision: {task_id} already exists in target file"
+        )
+
+    # Also check that all dependencies are satisfied in the target file.
+    # Since cross-file dependencies don't exist yet, any dependency the
+    # task has must either move with it (impossible for a single task) or
+    # already be in the target — which can't happen. So any dependency at
+    # all means the boundary check above already refused. But double-check:
+    for dep_id in task.depends_on:
+        if dep_id not in target_file.tasks:
+            raise BoundaryViolationError([
+                f"Task '{task.label}' ({task_id[:8]}) depends on a task "
+                f"({dep_id[:8]}) that would not be in the target file"
+            ])
+
+    # Perform the move
+    del source_file.tasks[task_id]
+    # Scrub from source file's depends_on lists
+    for t in source_file.tasks.values():
+        if task_id in t.depends_on:
+            t.depends_on.remove(task_id)
+
+    task.node = target_node_id
+    target_file.tasks[task_id] = task
+
+    _validate_after(source_file)
+    _validate_after(target_file)
+    return task
+
+
+def move_node(
+    source_file: FlanFile,
+    node_id: str,
+    target_file: FlanFile,
+    target_node_id: str,
+) -> Node:
+    """Move a node and its subtree to a different parent, possibly cross-file.
+
+    Same-file move: updates parent pointers in place.
+    Cross-file move: moves the entire subtree (nodes + tasks) to the target
+    file, recomputing paths for real/reference nodes and validating
+    dependency boundaries.
+
+    The root node cannot be moved. A node cannot be moved into its own
+    subtree (cycle prevention).
+
+    Returns the moved node (now belonging to target_file).
+
+    Raises:
+        OperationError: if the node or target is not found, the node is the
+            root, the target is inside the moved subtree, or an ID collision
+            occurs.
+        BoundaryViolationError: if the move would strand dependency edges.
+        PlacementError: if a real/reference node's path would fall outside
+            the target file's governed region.
+        ValidationError: if either file would be invalid after the move.
+    """
+    if node_id not in source_file.nodes:
+        raise OperationError(f"Node {node_id} not found in source file")
+    if target_node_id not in target_file.nodes:
+        raise OperationError(f"Target node {target_node_id} not found in target file")
+
+    node = source_file.nodes[node_id]
+    if node.kind == NodeKind.ROOT:
+        raise OperationError("Cannot move the root node")
+
+    same_file = source_file.path == target_file.path
+
+    # Cycle prevention: target must not be inside the moved subtree
+    subtree_node_ids = _subtree_node_ids(source_file, node_id)
+    if same_file and target_node_id in subtree_node_ids:
+        raise OperationError(
+            f"Cannot move '{node.label}' ({node_id[:8]}) into its own subtree"
+        )
+
+    if same_file:
+        node.parent = target_node_id
+        _validate_after(source_file)
+        return node
+
+    # Cross-file move
+    subtree_task_ids = _subtree_task_ids(source_file, node_id)
+
+    # For cross-file cycle prevention: target must not be a descendant
+    # in the target file's tree either (though this is less likely)
+    if target_node_id in subtree_node_ids:
+        raise OperationError(
+            f"Cannot move '{node.label}' ({node_id[:8]}) into its own subtree"
+        )
+
+    # Boundary check on all tasks in the subtree
+    if subtree_task_ids:
+        _check_boundary(source_file, subtree_task_ids)
+
+    # ID collision check
+    all_moving_ids = subtree_node_ids | subtree_task_ids
+    target_ids = set(target_file.nodes.keys()) | set(target_file.tasks.keys())
+    collisions = all_moving_ids & target_ids
+    if collisions:
+        raise OperationError(
+            f"ID collisions during move: {sorted(collisions)}"
+        )
+
+    # Recompute paths for real/reference nodes in the subtree
+    source_dir = source_file.path.parent
+    target_dir = target_file.path.parent
+    path_updates: dict[str, str | None] = {}
+    for nid in subtree_node_ids:
+        n = source_file.nodes[nid]
+        if n.path is not None:
+            path_updates[nid] = _recompute_path_for_move(n, source_dir, target_dir)
+
+    # Check dependencies of moving tasks are satisfied in target.
+    # All dependencies must either be in the moving set or already in target.
+    for tid in subtree_task_ids:
+        task = source_file.tasks[tid]
+        for dep_id in task.depends_on:
+            if dep_id not in subtree_task_ids and dep_id not in target_file.tasks:
+                dep = source_file.tasks.get(dep_id)
+                dep_label = dep.label if dep else dep_id[:8]
+                raise BoundaryViolationError([
+                    f"Task '{task.label}' ({tid[:8]}) depends on "
+                    f"'{dep_label}' ({dep_id[:8]}) which would stay behind"
+                ])
+
+    # Perform the move: remove from source, add to target
+    for nid in subtree_node_ids:
+        n = source_file.nodes[nid]
+        # Update parent: if parent is the moved node, new parent is target
+        new_parent = n.parent
+        if nid == node_id:
+            new_parent = target_node_id
+        # Apply path recomputation
+        new_path = path_updates.get(nid, n.path)
+        moved = Node(
+            id=n.id,
+            kind=n.kind,
+            label=n.label,
+            parent=new_parent,
+            path=new_path,
+            source=n.source,
+        )
+        target_file.nodes[nid] = moved
+        del source_file.nodes[nid]
+
+    for tid in subtree_task_ids:
+        task = source_file.tasks[tid]
+        # Tasks previously under the moved node now point to it (same ID)
+        # Tasks under descendant nodes keep their parent (same ID)
+        target_file.tasks[tid] = task
+        del source_file.tasks[tid]
+
+    # Scrub moved task IDs from source file's remaining depends_on lists
+    for t in source_file.tasks.values():
+        t.depends_on = [
+            d for d in t.depends_on if d not in subtree_task_ids
+        ]
+
+    _validate_after(source_file)
+    _validate_after(target_file)
+    return target_file.nodes[node_id]
+
+
+# ---------------------------------------------------------------------------
 # Write routing
 # ---------------------------------------------------------------------------
 

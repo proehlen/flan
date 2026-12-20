@@ -18,8 +18,13 @@ Key bindings (also shown in the footer):
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      c: cycle task status
 - y: copy the selected item's full ID to the clipboard
+- x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
+
+Cut/paste moves tasks and folders within or across files. Cross-file moves
+go through boundary validation (dependency edges) and path recomputation
+(real/reference nodes must stay within the target file's governed region).
 
 Completed tasks sort last within each folder. By default only the last 5
 completed tasks are shown per folder; a "show more" node appears when more
@@ -46,6 +51,7 @@ via the status dropdown in the task edit form (``e``).
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from rich.text import Text
@@ -79,6 +85,7 @@ from flan.modals import (
 from flan.operations import (
     BoundaryViolationError,
     OperationError,
+    PlacementError,
     add_real_folder,
     add_task,
     add_virtual_folder,
@@ -87,6 +94,8 @@ from flan.operations import (
     delete_node,
     delete_task,
     merge_back,
+    move_node,
+    move_task,
     rename_node,
     save_file,
     set_dependencies,
@@ -109,6 +118,19 @@ from flan.view import (
 
 # Polling interval (seconds) for detecting external changes to loaded files.
 POLL_INTERVAL = 2.0
+
+# Marker shown next to an item that has been cut (pending paste).
+CUT_MARKER = "✂"
+
+
+@dataclass
+class CutItem:
+    """Clipboard state for a pending cut/paste operation."""
+
+    item_id: str
+    source_path: Path  # path of the flan file containing the item
+    is_task: bool
+    label: str
 
 
 def _task_state(task: Task) -> tuple:
@@ -210,6 +232,9 @@ class FlanApp(App):
         Binding("t", "attach", "Attach dir"),
         Binding("c", "cycle_status", "Status"),
         Binding("y", "copy_id", "Copy ID"),
+        Binding("x", "cut", "Cut"),
+        Binding("p", "paste", "Paste"),
+        Binding("escape", "cancel_cut", "Cancel cut", show=False),
         Binding("H", "toggle_completed", "Toggle completed"),
         Binding("i", "create_file", "Create file", show=False),
     ]
@@ -230,6 +255,10 @@ class FlanApp(App):
         self._expanded_completed: set[str] = set()
         # Whether session state has been loaded from disk (one-time on bootstrap).
         self._session_loaded: bool = False
+        # Cut/paste clipboard: the item marked for moving, or None.
+        # Named _cut_item to avoid conflicting with Textual's internal
+        # _clipboard attribute (used by the clipboard property).
+        self._cut_item: CutItem | None = None
         # Session saves are gated until startup restoration has finished:
         # reinstating expanded nodes and cursor position posts tree events
         # programmatically, which would otherwise cause a burst of redundant
@@ -420,11 +449,13 @@ class FlanApp(App):
             self._populate(child_node, child)
 
     def _label_for(self, view: ViewNode) -> Text:
-        """Build the tree label: boundary marker, label, status, state marker."""
+        """Build the tree label: cut marker, boundary marker, label, status, state."""
         parts: list[tuple[str, str]] = []
         if view.is_show_more:
             parts.append((view.label, "dim italic"))
             return Text.assemble(*parts)
+        if self._cut_item is not None and view.id == self._cut_item.item_id:
+            parts.append((f"{CUT_MARKER} ", "yellow"))
         if view.boundary:
             parts.append((f"{BOUNDARY_MARKER} ", "cyan"))
         label_style = "" if view.is_task else "bold"
@@ -1371,6 +1402,174 @@ class FlanApp(App):
             return
         self.copy_to_clipboard(view.id)
         self.notify(f"Copied ID {view.short_id} — full ID on clipboard")
+
+    # ------------------------------------------------------------------
+    # Cut / paste
+    # ------------------------------------------------------------------
+
+    def action_cut(self) -> None:
+        """Mark the selected item for moving (key: x).
+
+        The item stays in the tree with a ✂ marker until pasted or
+        cancelled. Cutting a second item replaces the first.
+        """
+        if not self._editing_allowed():
+            return
+        view = self._selected()
+        if view is None:
+            return
+        if view.is_show_more:
+            self.notify(
+                "Press Enter on this node to show all completed tasks",
+                severity="warning",
+            )
+            return
+        if (
+            not view.is_task
+            and view.node is not None
+            and view.node.kind == NodeKind.ROOT
+        ):
+            self.notify("Cannot cut the root node", severity="error")
+            return
+        if view.state in (NodeState.MISSING, NodeState.CONFLICT):
+            self.notify(
+                f"'{view.label}' ({view.short_id}) cannot be cut in its "
+                f"current state — resolve it first",
+                severity="error",
+            )
+            return
+
+        # Determine the source file path (where the item's record lives)
+        if view.is_task:
+            source_path = view.flan_file.path
+        else:
+            source_path = view.owner_file.path
+
+        self._cut_item = CutItem(
+            item_id=view.id,
+            source_path=source_path,
+            is_task=view.is_task,
+            label=view.label,
+        )
+        kind = "task" if view.is_task else "folder"
+        self.notify(f"Cut {kind} '{view.label}' ({view.short_id}) — navigate and press p to paste")
+        self._reload_preserving_state()
+
+    def action_cancel_cut(self) -> None:
+        """Cancel a pending cut (key: Escape)."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        if self._cut_item is None:
+            return
+        label = self._cut_item.label
+        self._cut_item = None
+        self.notify(f"Cut of '{label}' cancelled", timeout=2)
+        self._reload_preserving_state()
+
+    def action_paste(self) -> None:
+        """Paste the cut item into the selected folder (key: p).
+
+        If a folder is selected, the item becomes its child. If a task is
+        selected, the item is pasted into the task's parent folder.
+        Reference subtree boundaries are resolved write-through.
+
+        Both source and target files are loaded fresh from disk. The move
+        operations validate the result; any external modification to the
+        cut item or target since the cut is folded in by the fresh load.
+        """
+        if not self._editing_allowed():
+            return
+        if self._cut_item is None:
+            self.notify("Nothing to paste — press x on an item first", severity="warning")
+            return
+
+        folder = self._selected_folder()
+        if folder is None:
+            return
+        target = self._content_target(folder)
+        if target is None:
+            return
+        target_file_view, target_node_id = target
+        target_path = target_file_view.path
+
+        clipboard = self._cut_item
+
+        # Load both files fresh from disk
+        try:
+            source_file = load(clipboard.source_path)
+        except (ValidationError, OSError) as error:
+            self._show_error("Paste failed", f"Cannot load source file: {error}")
+            self._cut_item = None
+            return
+
+        if source_file.path == target_path:
+            target_file = source_file
+        else:
+            try:
+                target_file = load(target_path)
+            except (ValidationError, OSError) as error:
+                self._show_error("Paste failed", f"Cannot load target file: {error}")
+                return
+
+        # Verify the cut item still exists and the target node is present
+        if clipboard.is_task:
+            if clipboard.item_id not in source_file.tasks:
+                self._show_error(
+                    "Paste failed",
+                    f"'{clipboard.label}' ({clipboard.item_id[:8]}) no longer "
+                    f"exists in the source file — it may have been moved or "
+                    f"deleted externally.",
+                )
+                self._cut_item = None
+                self._reload_preserving_state()
+                return
+        else:
+            if clipboard.item_id not in source_file.nodes:
+                self._show_error(
+                    "Paste failed",
+                    f"'{clipboard.label}' ({clipboard.item_id[:8]}) no longer "
+                    f"exists in the source file — it may have been moved or "
+                    f"deleted externally.",
+                )
+                self._cut_item = None
+                self._reload_preserving_state()
+                return
+
+        if target_node_id not in target_file.nodes:
+            self._show_error(
+                "Paste failed",
+                f"Target folder no longer exists — it may have been deleted "
+                f"externally.",
+            )
+            return
+
+        # Perform the move
+        try:
+            if clipboard.is_task:
+                moved = move_task(source_file, clipboard.item_id, target_file, target_node_id)
+            else:
+                moved = move_node(source_file, clipboard.item_id, target_file, target_node_id)
+        except BoundaryViolationError as error:
+            self._show_error("Paste refused", str(error))
+            return
+        except PlacementError as error:
+            self._show_error("Paste refused", str(error))
+            return
+        except (OperationError, ValidationError) as error:
+            self._show_error("Paste failed", str(error))
+            return
+
+        # Save both files (or just one if same-file move)
+        self._save_and_track(source_file)
+        if target_file.path != source_file.path:
+            self._save_and_track(target_file)
+
+        self._cut_item = None
+        self._notify_saved(
+            target_file,
+            f"Pasted '{moved.label}' ({moved.id[:8]}) into '{folder.label}'",
+        )
+        self._reload(focus_id=moved.id)
 
     # ------------------------------------------------------------------
     # Completed task visibility
