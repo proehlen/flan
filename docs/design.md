@@ -162,10 +162,18 @@ status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status 
 ## Operations
 
 - **Add virtual folder** — no path.
-- **Add real folder** — pick a directory: a reference node if a flan file
-  exists there (adopted, read-through), otherwise an inline node.
-- **Attach directory to a virtual folder** — virtual → real (inline). Subject
-  to the placement rules below.
+- **Add real folder** — pick an existing directory via a navigable directory
+  picker (mini file explorer: the list is focused on open; Enter descends,
+  `..` ascends, j/k or arrows move, Ctrl+S selects the current directory,
+  Ctrl+H toggles hidden dot-directories, which are hidden by default).
+  The directory's name becomes the folder label; rename afterwards with `e`
+  if wanted (for adoptions the displayed label comes from the child file's
+  root regardless). A reference node if a flan file exists there (adopted,
+  read-through), otherwise an inline node. The current file's own directory
+  is refused because adopting it would create a reference cycle.
+- **Attach directory to a virtual folder** — virtual → real (inline), also
+  via the directory picker (the directory must already exist). Subject to
+  the placement rules below.
 - **Split** (inline → reference) — create `<path>/flan.toml`, move the subtree
   into it with IDs preserved (the node becomes the child file's root), and
   replace the inline content in the parent with a reference.

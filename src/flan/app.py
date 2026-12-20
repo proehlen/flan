@@ -79,6 +79,7 @@ from flan.model import (
 from flan.modals import (
     ConfirmModal,
     DependencyPickerModal,
+    DirectoryPickerModal,
     HelpModal,
     MessageModal,
     TaskFormModal,
@@ -103,7 +104,6 @@ from flan.operations import (
     save_file,
     set_dependencies,
     set_task_status,
-    slugify,
     split,
     update_task,
 )
@@ -980,29 +980,16 @@ class FlanApp(App):
         if target is None:
             return
         flan_file, node_id = target
+        # Navigable directory picker starting from the flan file's directory.
+        # The selected directory's name becomes the folder label; rename
+        # afterwards with e if a different label is wanted. (For adoptions
+        # the displayed label comes from the child file's root anyway.)
         self.push_screen(
-            TextPromptModal(f"Add real folder under '{folder.label}'", "Label"),
-            lambda label: self._on_real_label(label, flan_file, node_id, folder),
-        )
-
-    def _on_real_label(
-        self,
-        label: str | None,
-        flan_file: FlanFile,
-        node_id: str,
-        folder: ViewNode,
-    ) -> None:
-        if label is None:
-            return
-        # Default suggestion: ./<slugified-label> (design.md placement rules).
-        self.push_screen(
-            TextPromptModal(
-                f"Directory for '{label}'",
-                f"Relative to {flan_file.path.parent} "
-                f"(adopts the flan file there if one exists)",
-                initial=slugify(label),
+            DirectoryPickerModal(
+                f"Add real folder under '{folder.label}'",
+                flan_file.path.parent,
             ),
-            lambda raw: self._on_real_dir(raw, flan_file, node_id, label),
+            lambda raw: self._on_real_dir(raw, flan_file, node_id),
         )
 
     def _on_real_dir(
@@ -1010,7 +997,6 @@ class FlanApp(App):
         raw: str | None,
         flan_file: FlanFile,
         node_id: str,
-        label: str,
     ) -> None:
         if raw is None:
             return
@@ -1018,6 +1004,7 @@ class FlanApp(App):
         if fresh is None:
             return
         dir_path = self._resolve_dir(fresh, raw)
+        label = dir_path.resolve().name or "folder"
         try:
             node = add_real_folder(fresh, node_id, label, dir_path)
         except (OperationError, ValidationError) as error:
@@ -1339,10 +1326,9 @@ class FlanApp(App):
             return
         flan_file = view.flan_file
         self.push_screen(
-            TextPromptModal(
+            DirectoryPickerModal(
                 f"Attach directory to '{view.label}'",
-                f"Relative to {flan_file.path.parent} (created if missing)",
-                initial=slugify(view.label),
+                flan_file.path.parent,
             ),
             lambda raw: self._on_attach_dir(raw, flan_file, node.id),
         )

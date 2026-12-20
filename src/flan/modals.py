@@ -6,6 +6,7 @@ Provides the input dialogs used by the TUI editing actions:
 - ConfirmModal: yes/no confirmation for destructive actions.
 - MessageModal: scrollable message display (e.g. boundary conflict lists).
 - DependencyPickerModal: fuzzy picker over same-file task labels.
+- DirectoryPickerModal: navigable mini file explorer for choosing a directory.
 - HelpModal: scrollable keybinding reference with descriptions.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -376,6 +378,164 @@ DependencyPickerModal { align: center middle; }
 
     def action_save(self) -> None:
         self.dismiss(sorted(self._selected))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class DirectoryPickerModal(ModalScreen[str | None]):
+    """Navigable directory picker — a mini file explorer for choosing a path.
+
+    Shows one directory level at a time, starting from ``start_dir``.
+    Subdirectories are listed (marked with "/" and "[flan]" when they
+    contain a flan.toml). ``..`` navigates up one level. Hidden (dot)
+    directories are excluded unless toggled with Ctrl+H. Only existing
+    directories can be picked.
+
+    - Enter on a subdirectory navigates into it
+    - Enter on ``..`` navigates up
+    - j/k or Up/Down move the highlight (vim-style, like the main tree)
+    - Ctrl+S selects the current directory
+    - Ctrl+H toggles hidden directories
+    - Escape cancels
+
+    The option list has focus from the start, so navigation keys work
+    immediately. Returns the selected directory as a string (absolute
+    path), or None if cancelled.
+    """
+
+    CSS = DIALOG_CSS + """
+DirectoryPickerModal { align: center middle; }
+#current-path {
+    color: $text-muted;
+    margin-bottom: 1;
+}
+#options {
+    height: auto;
+    max-height: 20;
+    margin: 1 0;
+    border: solid $secondary;
+}
+#hint {
+    color: $text-muted;
+}
+"""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+s", "select", "Select"),
+        Binding("ctrl+h", "toggle_hidden", "Hidden"),
+        Binding("j", "move_down", "Down", show=False),
+        Binding("k", "move_up", "Up", show=False),
+        Binding("up", "move_up", "Move up", show=False),
+        Binding("down", "move_down", "Move down", show=False),
+    ]
+
+    def __init__(self, title: str, start_dir: Path) -> None:
+        super().__init__()
+        self._title = title
+        self._current_dir = start_dir.resolve()
+        self._show_hidden = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self._title, id="title")
+            yield Label(str(self._current_dir), id="current-path")
+            yield OptionList(id="options")
+            yield Label(
+                "Enter: open · Ctrl+S: select this directory · "
+                "Ctrl+H: toggle hidden · Escape: cancel",
+                id="hint",
+            )
+
+    def on_mount(self) -> None:
+        self._rebuild_options()
+        self.query_one("#options", OptionList).focus()
+
+    # -- option list management -------------------------------------------
+
+    def _rebuild_options(self) -> None:
+        """Rebuild the option list for the current directory."""
+        option_list = self.query_one("#options", OptionList)
+        option_list.clear_options()
+        self.query_one("#current-path", Label).update(str(self._current_dir))
+
+        # ".." entry to go up (not shown at filesystem root)
+        if self._current_dir.parent != self._current_dir:
+            option_list.add_option(Option("../", id=".."))
+
+        # List subdirectories, sorted case-insensitively; dot-directories
+        # are hidden unless the user toggled them visible.
+        try:
+            entries = sorted(
+                (
+                    e
+                    for e in self._current_dir.iterdir()
+                    if e.is_dir()
+                    and (self._show_hidden or not e.name.startswith("."))
+                ),
+                key=lambda e: e.name.lower(),
+            )
+        except OSError:
+            entries = []
+
+        for entry in entries:
+            display = entry.name + "/"
+            if (entry / "flan.toml").is_file():
+                display += " [flan]"
+            option_list.add_option(Option(display, id=str(entry)))
+
+        if option_list.option_count:
+            option_list.highlighted = 0
+
+    def _move_highlight(self, delta: int) -> None:
+        option_list = self.query_one("#options", OptionList)
+        if not option_list.option_count:
+            return
+        current = option_list.highlighted
+        start = current if current is not None else (-1 if delta > 0 else 0)
+        option_list.highlighted = max(
+            0, min(start + delta, option_list.option_count - 1)
+        )
+
+    def _navigate_to(self, path: Path) -> None:
+        """Navigate into ``path`` and refresh the listing."""
+        self._current_dir = path.resolve()
+        self._rebuild_options()
+
+    def _activate_option(self, option_id: str) -> None:
+        """Handle activation (Enter/click) on an option."""
+        if option_id == "..":
+            self._navigate_to(self._current_dir.parent)
+        else:
+            path = Path(option_id)
+            if path.is_dir():
+                self._navigate_to(path)
+
+    # -- message handlers ---------------------------------------------------
+
+    def on_option_list_option_selected(
+        self, event: OptionList.OptionSelected
+    ) -> None:
+        if event.option_id is not None:
+            self._activate_option(event.option_id)
+
+    # -- actions -------------------------------------------------------------
+
+    def action_move_up(self) -> None:
+        self._move_highlight(-1)
+
+    def action_move_down(self) -> None:
+        self._move_highlight(1)
+
+    def action_toggle_hidden(self) -> None:
+        """Toggle showing hidden (dot) directories (key: Ctrl+H)."""
+        self._show_hidden = not self._show_hidden
+        self._rebuild_options()
+
+    def action_select(self) -> None:
+        """Select the current directory as the result."""
+        self.dismiss(str(self._current_dir))
 
     def action_cancel(self) -> None:
         self.dismiss(None)
