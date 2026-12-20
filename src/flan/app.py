@@ -43,9 +43,11 @@ from textual.widgets._tree import TreeNode
 from flan.discovery import DiscoveryError, discover, match_node
 from flan.model import (
     FlanFile,
+    Node,
     NodeKind,
     NodeState,
     Source,
+    Task,
     TaskStatus,
     ValidationError,
     load,
@@ -87,6 +89,33 @@ from flan.view import (
     build_view,
 )
 
+# Polling interval (seconds) for detecting external changes to loaded files.
+POLL_INTERVAL = 2.0
+
+
+def _task_state(task: Task) -> tuple:
+    """Return a comparable tuple of a task's persisted state.
+
+    Used for pre-mutation freshness checks: compares what the TUI displayed
+    against what is currently on disk.
+    """
+    return (
+        task.label,
+        task.description,
+        task.target_date,
+        task.status,
+        task.commit,
+        tuple(task.depends_on),
+    )
+
+
+def _node_state(node: Node) -> tuple:
+    """Return a comparable tuple of a node's persisted state.
+
+    Excludes ``state`` (runtime-only, derived from filesystem at load time).
+    """
+    return (node.kind, node.label, node.parent, node.path, node.source)
+
 
 class FlanApp(App):
     """Flan TUI — read-write tree editor for flan files."""
@@ -125,6 +154,10 @@ class FlanApp(App):
         self._flan_path: Path | None = None
         self._no_file = False  # True when no flan file was found at startup
         self._index: dict[str, TreeNode[ViewNode]] = {}
+        # External change detection: path → last known mtime.
+        self._file_mtimes: dict[Path, float] = {}
+        # Expansion state preserved across external reloads.
+        self._expanded_ids: set[str] = set()
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -138,6 +171,7 @@ class FlanApp(App):
 
     def on_mount(self) -> None:
         self._bootstrap()
+        self.set_interval(POLL_INTERVAL, self._poll_external_changes)
 
     def _bootstrap(self) -> None:
         """Discover, load, and populate the tree.
@@ -159,6 +193,7 @@ class FlanApp(App):
         self._no_file = False
         self._flan_path = result.flan_file.path
         self.view_root = build_view(result.flan_file)
+        self._update_file_mtimes()
 
         root_view = self.view_root
         tree.root.label = self._label_for(root_view)
@@ -188,6 +223,7 @@ class FlanApp(App):
         self.view_root = None
         self._flan_path = None
         self._index.clear()
+        self._file_mtimes.clear()
         tree = self.query_one("#tree", Tree)
         tree.root.label = Text("Flan — no file found", style="bold yellow")
         tree.root.remove_children()
@@ -335,6 +371,7 @@ class FlanApp(App):
             return
 
         self.view_root = view_root
+        self._update_file_mtimes()
         tree = self.query_one("#tree", Tree)
         tree.root.remove_children()
         self._index.clear()
@@ -343,6 +380,7 @@ class FlanApp(App):
         self._index[view_root.id] = tree.root
         self._populate(tree.root, view_root)
         tree.root.expand()
+        self._restore_expansion_state()
 
         focus = self._index.get(focus_id) if focus_id is not None else None
         if focus is None:
@@ -354,6 +392,178 @@ class FlanApp(App):
             ancestor = ancestor.parent
         self.call_after_refresh(tree.move_cursor, focus)
         self._show_detail(focus.data)
+
+    # ------------------------------------------------------------------
+    # External change detection
+    # ------------------------------------------------------------------
+
+    def _collect_loaded_paths(self) -> set[Path]:
+        """Collect all flan file paths currently loaded in the view tree.
+
+        Includes the top-level file and any child files loaded through
+        reference subtrees (read-through).
+        """
+        paths: set[Path] = set()
+        if self.view_root is None:
+            return paths
+        stack = [self.view_root]
+        while stack:
+            view = stack.pop()
+            paths.add(view.flan_file.path)
+            stack.extend(view.children)
+        return paths
+
+    def _update_file_mtimes(self) -> None:
+        """Record current mtimes of all loaded files as the baseline."""
+        for path in self._collect_loaded_paths():
+            try:
+                self._file_mtimes[path] = path.stat().st_mtime
+            except OSError:
+                pass
+
+    def _record_save(self, path: Path) -> None:
+        """Record the mtime after our own save so the poller ignores it."""
+        try:
+            self._file_mtimes[path] = path.stat().st_mtime
+        except OSError:
+            pass
+
+    def _save_and_track(self, flan_file: FlanFile) -> None:
+        """Save a flan file and record the mtime to avoid self-triggering."""
+        save_file(flan_file)
+        self._record_save(flan_file.path)
+
+    def _poll_external_changes(self) -> None:
+        """Poll for external changes to loaded flan files.
+
+        Called on a timer. When a file's mtime differs from the baseline
+        (and the change wasn't our own save), reload from disk. Skipped
+        while a modal is open — the pre-mutation freshness check handles
+        conflicts on save in that case.
+        """
+        if self._flan_path is None or isinstance(self.screen, ModalScreen):
+            return
+        for path in self._collect_loaded_paths():
+            try:
+                current_mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            known_mtime = self._file_mtimes.get(path)
+            if known_mtime is not None and current_mtime != known_mtime:
+                self._file_mtimes[path] = current_mtime
+                self.notify(
+                    "External change detected — reloading", timeout=3
+                )
+                self._reload_preserving_state()
+                return
+
+    def _capture_expansion_state(self) -> None:
+        """Record which tree nodes are currently expanded."""
+        self._expanded_ids.clear()
+        tree = self.query_one("#tree", Tree)
+
+        def walk(node: TreeNode[ViewNode]) -> None:
+            if node.is_expanded and node.data is not None:
+                self._expanded_ids.add(node.data.id)
+            for child in node.children:
+                walk(child)
+
+        walk(tree.root)
+
+    def _restore_expansion_state(self) -> None:
+        """Restore expanded nodes after a tree rebuild."""
+        for entity_id in self._expanded_ids:
+            node = self._index.get(entity_id)
+            if node is not None:
+                node.expand()
+
+    def _reload_preserving_state(self) -> None:
+        """Reload from disk, preserving cursor position and expansion state."""
+        self._capture_expansion_state()
+        tree = self.query_one("#tree", Tree)
+        cursor_id = (
+            tree.cursor_node.data.id
+            if tree.cursor_node is not None and tree.cursor_node.data is not None
+            else None
+        )
+        self._reload(focus_id=cursor_id)
+
+    # ------------------------------------------------------------------
+    # Pre-mutation freshness check
+    # ------------------------------------------------------------------
+
+    def _check_freshness(
+        self,
+        old_file: FlanFile,
+        entity_ids: list[str],
+    ) -> FlanFile | None:
+        """Reload from disk and verify entities haven't changed externally.
+
+        Compares the persisted state of each entity in ``entity_ids``
+        between the in-memory ``old_file`` (what the TUI displayed when the
+        user initiated the action) and a fresh load from disk.
+
+        Returns the fresh FlanFile if all entities match (safe to mutate —
+        external changes to *other* entities are folded in). Returns None
+        after warning the user and reloading the view if any entity was
+        modified or deleted externally.
+        """
+        try:
+            fresh = load(old_file.path)
+        except (ValidationError, OSError) as error:
+            self._show_error("Reload failed", str(error))
+            return None
+
+        for entity_id in entity_ids:
+            old_task = old_file.tasks.get(entity_id)
+            new_task = fresh.tasks.get(entity_id)
+            if old_task is not None or new_task is not None:
+                if (
+                    old_task is None
+                    or new_task is None
+                    or _task_state(old_task) != _task_state(new_task)
+                ):
+                    label = (old_task or new_task).label  # type: ignore[union-attr]
+                    self._warn_external_change(label)
+                    return None
+
+            old_node = old_file.nodes.get(entity_id)
+            new_node = fresh.nodes.get(entity_id)
+            if old_node is not None or new_node is not None:
+                if (
+                    old_node is None
+                    or new_node is None
+                    or _node_state(old_node) != _node_state(new_node)
+                ):
+                    label = (old_node or new_node).label  # type: ignore[union-attr]
+                    self._warn_external_change(label)
+                    return None
+
+        return fresh
+
+    def _warn_external_change(self, label: str) -> None:
+        """Warn that a mutation was discarded due to external modification."""
+        self._reload_preserving_state()
+        self._show_error(
+            "Change discarded",
+            f"'{label}' was modified externally (e.g., by a CLI agent)\n"
+            "while you were editing.\n\n"
+            "Your change was not applied. The view now shows the current "
+            "state — please reapply your change if still needed.",
+        )
+
+    def _subtree_entity_ids(self, flan_file: FlanFile, node_id: str) -> list[str]:
+        """Return the node ID plus all descendant node and task IDs."""
+        ids = [node_id]
+        stack = [node_id]
+        while stack:
+            current = stack.pop()
+            for child in flan_file.children_of(current):
+                ids.append(child.id)
+                stack.append(child.id)
+            for task in flan_file.tasks_in(current):
+                ids.append(task.id)
+        return ids
 
     # ------------------------------------------------------------------
     # Helpers for editing actions
@@ -454,34 +664,40 @@ class FlanApp(App):
     ) -> None:
         if result is None:
             return
+        # Freshness check: verify the target entity hasn't changed externally.
+        # For edits, check the task; for adds, check the parent node.
+        check_ids = [task_id] if task_id is not None else [node_id]
+        fresh = self._check_freshness(flan_file, check_ids)
+        if fresh is None:
+            return
         try:
             if task_id is None:
                 task = add_task(
-                    flan_file,
+                    fresh,
                     node_id,
                     result.label,
                     description=result.description,
                     target_date=result.target_date,
                 )
                 if result.status != TaskStatus.NEW:
-                    task = set_task_status(flan_file, task.id, result.status)
+                    task = set_task_status(fresh, task.id, result.status)
                 verb = "Added"
             else:
                 task = update_task(
-                    flan_file,
+                    fresh,
                     task_id,
                     label=result.label,
                     description=result.description,
                     target_date=result.target_date,
                 )
                 if result.status != task.status:
-                    task = set_task_status(flan_file, task_id, result.status)
+                    task = set_task_status(fresh, task_id, result.status)
                 verb = "Updated"
         except (OperationError, ValidationError) as error:
             self._show_error("Save failed", str(error))
             return
-        save_file(flan_file)
-        self._notify_saved(flan_file, f"{verb} task '{task.label}' ({task.id[:8]})")
+        self._save_and_track(fresh)
+        self._notify_saved(fresh, f"{verb} task '{task.label}' ({task.id[:8]})")
         self._reload(focus_id=task.id)
 
     def action_add_virtual(self) -> None:
@@ -504,14 +720,17 @@ class FlanApp(App):
     ) -> None:
         if label is None:
             return
+        fresh = self._check_freshness(flan_file, [node_id])
+        if fresh is None:
+            return
         try:
-            node = add_virtual_folder(flan_file, node_id, label)
+            node = add_virtual_folder(fresh, node_id, label)
         except (OperationError, ValidationError) as error:
             self._show_error("Add failed", str(error))
             return
-        save_file(flan_file)
+        self._save_and_track(fresh)
         self._notify_saved(
-            flan_file, f"Added folder '{node.label}' ({node.id[:8]})"
+            fresh, f"Added folder '{node.label}' ({node.id[:8]})"
         )
         self._reload(focus_id=node.id)
 
@@ -559,16 +778,19 @@ class FlanApp(App):
     ) -> None:
         if raw is None:
             return
-        dir_path = self._resolve_dir(flan_file, raw)
+        fresh = self._check_freshness(flan_file, [node_id])
+        if fresh is None:
+            return
+        dir_path = self._resolve_dir(fresh, raw)
         try:
-            node = add_real_folder(flan_file, node_id, label, dir_path)
+            node = add_real_folder(fresh, node_id, label, dir_path)
         except (OperationError, ValidationError) as error:
             self._show_error("Add failed", str(error))
             return
-        save_file(flan_file)
+        self._save_and_track(fresh)
         kind = "reference (adopted)" if node.kind == NodeKind.REFERENCE else "inline"
         self._notify_saved(
-            flan_file, f"Added real folder '{node.label}' ({node.id[:8]}, {kind})"
+            fresh, f"Added real folder '{node.label}' ({node.id[:8]}, {kind})"
         )
         self._reload(focus_id=node.id)
 
@@ -630,14 +852,17 @@ class FlanApp(App):
     ) -> None:
         if label is None:
             return
+        fresh = self._check_freshness(flan_file, [node_id])
+        if fresh is None:
+            return
         try:
-            node = rename_node(flan_file, node_id, label)
+            node = rename_node(fresh, node_id, label)
         except (OperationError, ValidationError) as error:
             self._show_error("Rename failed", str(error))
             return
-        save_file(flan_file)
+        self._save_and_track(fresh)
         self._notify_saved(
-            flan_file, f"Renamed to '{node.label}' ({node.id[:8]})"
+            fresh, f"Renamed to '{node.label}' ({node.id[:8]})"
         )
         self._reload(focus_id=node.id)
 
@@ -673,25 +898,33 @@ class FlanApp(App):
             return
         if view.is_task:
             flan_file = view.flan_file
+            fresh = self._check_freshness(flan_file, [view.id])
+            if fresh is None:
+                return
             try:
-                delete_task(flan_file, view.id)
+                delete_task(fresh, view.id)
             except (OperationError, ValidationError) as error:
                 self._show_error("Delete failed", str(error))
                 return
-            save_file(flan_file)
+            self._save_and_track(fresh)
             self._notify_saved(
-                flan_file, f"Deleted task '{view.label}' ({view.short_id})"
+                fresh, f"Deleted task '{view.label}' ({view.short_id})"
             )
             self._reload()
             return
 
         owner = view.owner_file
+        # Check the node and its entire subtree for external changes.
+        check_ids = self._subtree_entity_ids(owner, view.id)
+        fresh = self._check_freshness(owner, check_ids)
+        if fresh is None:
+            return
         try:
-            delete_node(owner, view.id)
+            delete_node(fresh, view.id)
         except (OperationError, ValidationError) as error:
             self._show_error("Delete failed", str(error))
             return
-        save_file(owner)
+        self._save_and_track(fresh)
         if view.boundary:
             self.notify(
                 f"Removed reference '{view.label}' ({view.short_id}); child "
@@ -701,7 +934,7 @@ class FlanApp(App):
             )
         else:
             self._notify_saved(
-                owner, f"Deleted folder '{view.label}' ({view.short_id})"
+                fresh, f"Deleted folder '{view.label}' ({view.short_id})"
             )
         self._reload()
 
@@ -737,14 +970,17 @@ class FlanApp(App):
     ) -> None:
         if result is None:
             return
+        fresh = self._check_freshness(flan_file, [task_id])
+        if fresh is None:
+            return
         try:
-            task = set_dependencies(flan_file, task_id, result)
+            task = set_dependencies(fresh, task_id, result)
         except (OperationError, ValidationError) as error:
             self._show_error("Dependencies refused", str(error))
             return
-        save_file(flan_file)
+        self._save_and_track(fresh)
         self._notify_saved(
-            flan_file,
+            fresh,
             f"Updated dependencies of '{task.label}' ({task.id[:8]})",
         )
         self._reload(focus_id=task_id)
@@ -774,14 +1010,20 @@ class FlanApp(App):
                 severity="warning",
             )
             return
+        # Check the node and its entire subtree for external changes.
+        check_ids = self._subtree_entity_ids(view.flan_file, node.id)
+        fresh = self._check_freshness(view.flan_file, check_ids)
+        if fresh is None:
+            return
         try:
-            split(view.flan_file, node.id)
+            split(fresh, node.id)
         except BoundaryViolationError as error:
             self._show_error("Split refused", str(error))
             return
         except (OperationError, ValidationError) as error:
             self._show_error("Split failed", str(error))
             return
+        self._update_file_mtimes()
         self.notify(
             f"Split '{view.label}' ({view.short_id}) into "
             f"{node.path}/flan.toml"
@@ -812,16 +1054,21 @@ class FlanApp(App):
             )
             return
         owner = view.owner_file
+        # Check the reference node in the parent file.
+        fresh = self._check_freshness(owner, [node.id])
+        if fresh is None:
+            return
         try:
-            merge_back(owner, node.id)
+            merge_back(fresh, node.id)
         except BoundaryViolationError as error:
             self._show_error("Merge back refused", str(error))
             return
         except (OperationError, ValidationError) as error:
             self._show_error("Merge back failed", str(error))
             return
+        self._update_file_mtimes()
         self._notify_saved(
-            owner, f"Merged '{view.label}' ({view.short_id}) back inline"
+            fresh, f"Merged '{view.label}' ({view.short_id}) back inline"
         )
         self._reload(focus_id=node.id)
 
@@ -857,15 +1104,18 @@ class FlanApp(App):
     ) -> None:
         if raw is None:
             return
-        dir_path = self._resolve_dir(flan_file, raw)
+        fresh = self._check_freshness(flan_file, [node_id])
+        if fresh is None:
+            return
+        dir_path = self._resolve_dir(fresh, raw)
         try:
-            node = attach_directory(flan_file, node_id, dir_path)
+            node = attach_directory(fresh, node_id, dir_path)
         except (OperationError, ValidationError) as error:
             self._show_error("Attach failed", str(error))
             return
-        save_file(flan_file)
+        self._save_and_track(fresh)
         self._notify_saved(
-            flan_file,
+            fresh,
             f"Attached {node.path} to '{node.label}' ({node.id[:8]})",
         )
         self._reload(focus_id=node.id)
@@ -890,13 +1140,16 @@ class FlanApp(App):
         current = view.task.status
         nxt = order[(order.index(current) + 1) % len(order)]
         flan_file = view.flan_file
+        fresh = self._check_freshness(flan_file, [view.task.id])
+        if fresh is None:
+            return
         try:
-            task = set_task_status(flan_file, view.task.id, nxt)
+            task = set_task_status(fresh, view.task.id, nxt)
         except (OperationError, ValidationError) as error:
             self._show_error("Status change failed", str(error))
             return
-        save_file(flan_file)
-        self._notify_saved(flan_file, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
+        self._save_and_track(fresh)
+        self._notify_saved(fresh, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
         self._reload(focus_id=task.id)
 
     # ------------------------------------------------------------------
