@@ -116,6 +116,11 @@ depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
   can match — virtual folders have no path.
 - A flan file not referenced by any parent is a standalone root. (Future:
   offer to link it into the parent tree.)
+- **First run (no file found):** if no flan file exists at or above the
+  cwd, the TUI says so and offers to create one in the cwd (key `i`).
+  The new file's root is labeled after the directory and can be renamed
+  in the UI afterwards. Creation is refused if a flan file already
+  exists there.
 
 ## Resolution: static, with conflict detection
 
