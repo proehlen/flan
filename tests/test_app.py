@@ -1021,34 +1021,19 @@ async def test_session_state_not_loaded_on_subsequent_bootstraps(
 # ---------------------------------------------------------------------------
 # Mouse click behavior: single-click selects, double-click toggles
 # ---------------------------------------------------------------------------
-
-
-def _make_click_event(tree: FlanTree, line: int, *, toggle: bool = False, chain: int = 1):
-    """Build a synthetic Click event for testing _on_click.
-
-    The event's style.meta carries the line number and optionally the
-    toggle flag (set when clicking the ▶/▼ icon).
-    """
-    from textual import events
-    from rich.style import Style
-
-    meta = {"line": line}
-    if toggle:
-        meta["toggle"] = True
-    style = Style.from_meta(meta)
-    return events.Click(
-        widget=tree,
-        x=0,
-        y=line,
-        delta_x=0,
-        delta_y=0,
-        button=1,
-        shift=False,
-        meta=False,
-        ctrl=False,
-        style=style,
-        chain=chain,
-    )
+#
+# These tests use pilot.click() to exercise the full event pipeline
+# (MouseDown → MouseUp → Click → _on_click dispatch). Testing _on_click
+# directly with synthetic events would not catch dispatch-level bugs such
+# as the base Tree._on_click also being invoked (Textual calls _on_click
+# on every class in the MRO unless prevent_default() is called).
+#
+# X offsets for a depth-1 folder node (guide_depth=4):
+#   x=0..3  → indentation guide ("├── ")
+#   x=4..5  → toggle icon ("▶ " / "▼ ")
+#   x=6+    → label text
+ICON_X = 4
+LABEL_X = 10
 
 
 async def test_single_click_on_label_does_not_toggle_folder(tmp_path: Path) -> None:
@@ -1064,19 +1049,14 @@ async def test_single_click_on_label_does_not_toggle_folder(tmp_path: Path) -> N
         tree = app.query_one("#tree", FlanTree)
         folder_node = _find_node(tree, lambda v: v.label == "Folder")
 
-        # Start collapsed.
         folder_node.collapse()
         await _settle(pilot)
         assert not folder_node.is_expanded
 
-        # Single-click on the label (no toggle meta, chain=1).
-        event = _make_click_event(tree, folder_node.line, toggle=False, chain=1)
-        await tree._on_click(event)
+        await pilot.click(FlanTree, offset=(LABEL_X, folder_node.line))
         await _settle(pilot)
 
-        # Should still be collapsed — single click doesn't toggle.
         assert not folder_node.is_expanded
-        # But the cursor should have moved to the folder.
         assert tree.cursor_node is folder_node
 
 
@@ -1093,28 +1073,27 @@ async def test_double_click_on_label_toggles_folder(tmp_path: Path) -> None:
         tree = app.query_one("#tree", FlanTree)
         folder_node = _find_node(tree, lambda v: v.label == "Folder")
 
-        # Start collapsed.
         folder_node.collapse()
         await _settle(pilot)
         assert not folder_node.is_expanded
 
-        # Double-click on the label (chain=2).
-        event = _make_click_event(tree, folder_node.line, toggle=False, chain=2)
-        await tree._on_click(event)
+        await pilot.click(FlanTree, offset=(LABEL_X, folder_node.line), times=2)
         await _settle(pilot)
-
-        # Should now be expanded.
         assert folder_node.is_expanded
 
-        # Double-click again to collapse.
-        event = _make_click_event(tree, folder_node.line, toggle=False, chain=2)
-        await tree._on_click(event)
+        await pilot.click(FlanTree, offset=(LABEL_X, folder_node.line), times=2)
         await _settle(pilot)
         assert not folder_node.is_expanded
 
 
 async def test_single_click_on_toggle_icon_toggles_folder(tmp_path: Path) -> None:
-    """Single-clicking the ▶/▼ icon toggles expand/collapse immediately."""
+    """Single-clicking the ▶/▼ icon toggles expand/collapse immediately.
+
+    Regression test: without event.prevent_default() in FlanTree._on_click,
+    the base Tree._on_click is also dispatched (Textual calls _on_click on
+    every class in the MRO) and toggles a second time, canceling out the
+    first toggle.
+    """
     root = _root("root")
     folder = _virtual("Folder", root.id)
     task = _task("Task", folder.id)
@@ -1126,22 +1105,15 @@ async def test_single_click_on_toggle_icon_toggles_folder(tmp_path: Path) -> Non
         tree = app.query_one("#tree", FlanTree)
         folder_node = _find_node(tree, lambda v: v.label == "Folder")
 
-        # Start collapsed.
         folder_node.collapse()
         await _settle(pilot)
         assert not folder_node.is_expanded
 
-        # Single-click on the toggle icon (toggle meta set, chain=1).
-        event = _make_click_event(tree, folder_node.line, toggle=True, chain=1)
-        await tree._on_click(event)
+        await pilot.click(FlanTree, offset=(ICON_X, folder_node.line))
         await _settle(pilot)
-
-        # Should now be expanded.
         assert folder_node.is_expanded
 
-        # Click the icon again to collapse.
-        event = _make_click_event(tree, folder_node.line, toggle=True, chain=1)
-        await tree._on_click(event)
+        await pilot.click(FlanTree, offset=(ICON_X, folder_node.line))
         await _settle(pilot)
         assert not folder_node.is_expanded
 
@@ -1158,14 +1130,10 @@ async def test_single_click_on_task_label_selects_without_side_effects(tmp_path:
         tree = app.query_one("#tree", FlanTree)
         task_node = _find_node(tree, lambda v: v.is_task)
 
-        # Single-click on the task label.
-        event = _make_click_event(tree, task_node.line, toggle=False, chain=1)
-        await tree._on_click(event)
+        await pilot.click(FlanTree, offset=(LABEL_X, task_node.line))
         await _settle(pilot)
 
-        # Cursor should be on the task.
         assert tree.cursor_node is task_node
-        # Detail panel should show the task.
         assert "Task" in _detail_text(app)
 
 

@@ -207,6 +207,11 @@ class FlanTree(Tree[ViewNode]):
         Single-click on a label only moves the cursor and selects (no
         expand/collapse). Double-click on a label toggles expansion.
         Single-click on the expand/collapse icon (▶/▼) toggles immediately.
+
+        Calls ``event.prevent_default()`` so the base ``Tree._on_click``
+        handler is not also invoked — Textual dispatches ``_on_click`` to
+        every class in the MRO, and the base handler would toggle a second
+        time on icon clicks (canceling out our toggle).
         """
         async with self.lock:
             meta = event.style.meta
@@ -228,6 +233,8 @@ class FlanTree(Tree[ViewNode]):
                 # Single click on the label — select only, no toggle.
                 self.cursor_line = cursor_line
                 await self.run_action("select_cursor")
+
+        event.prevent_default()
 
     def action_collapse_or_parent(self) -> None:
         """Collapse the current node, or move to parent if already collapsed."""
