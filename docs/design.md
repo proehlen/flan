@@ -236,6 +236,12 @@ Default suggestion: `./<slugified-label>`, created if missing.
   collapses an expanded folder or moves to the parent; `l` expands a collapsed
   folder or moves to the first child. This follows the convention of vim file
   explorers (NERDTree, netrw) and avoids reaching for Enter to toggle folders.
+- **Mouse clicks require double-click to toggle folders:** single-clicking a
+  folder label only selects it (moves the cursor, shows the detail panel) —
+  it does not expand/collapse. Double-clicking a label toggles expansion.
+  Single-clicking the ▶/▼ toggle icon toggles immediately. This avoids the
+  friction of folders expanding/collapsing when the user only meant to select
+  them for another operation (edit, cut, paste, etc.).
 - **Cut/paste for reorganisation:** `x` cuts the selected task or folder
   (marked with a `✂` indicator, deferred — the item stays visible until
   pasted or cancelled with `Escape`). `p` pastes into the selected folder
