@@ -46,6 +46,18 @@ class NodeState(StrEnum):
     MISSING = "missing"  # reference whose child file is missing
 
 
+class TaskStatus(StrEnum):
+    """Lifecycle status of a task.
+
+    new → implemented → complete. Agents may move tasks between new and
+    implemented (recording a commit); only the human marks complete.
+    """
+
+    NEW = "new"
+    IMPLEMENTED = "implemented"
+    COMPLETE = "complete"
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -61,6 +73,8 @@ class Task:
     description: str | None = None
     target_date: date | None = None
     depends_on: list[str] = field(default_factory=list)
+    status: TaskStatus = TaskStatus.NEW
+    commit: str | None = None  # reference commit hash, set when implemented
 
 
 @dataclass
@@ -219,6 +233,13 @@ def validate(flan_file: FlanFile) -> list[str]:
             if node.source is not None:
                 errors.append(f"Reference node {node.id} must not have a source")
 
+    # 9. Commit reference only valid on non-new tasks
+    for task in tasks.values():
+        if task.commit is not None and task.status == TaskStatus.NEW:
+            errors.append(
+                f"Task {task.id} has a commit reference but status is new"
+            )
+
     return errors
 
 
@@ -284,6 +305,10 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         d["target_date"] = task.target_date.isoformat()
     if task.depends_on:
         d["depends_on"] = task.depends_on
+    if task.status != TaskStatus.NEW:
+        d["status"] = task.status.value
+    if task.commit is not None:
+        d["commit"] = task.commit
     return d
 
 
@@ -315,6 +340,8 @@ def _parse_task(d: dict[str, Any]) -> Task:
         description=d.get("description"),
         target_date=target_date,
         depends_on=list(d.get("depends_on", [])),
+        status=TaskStatus(d["status"]) if "status" in d else TaskStatus.NEW,
+        commit=d.get("commit"),
     )
 
 

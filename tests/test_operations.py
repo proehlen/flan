@@ -13,6 +13,7 @@ from flan.model import (
     NodeState,
     Source,
     Task,
+    TaskStatus,
     ValidationError,
     load,
     new_file,
@@ -34,8 +35,11 @@ from flan.operations import (
     merge_back,
     rename_node,
     set_dependencies,
+    set_task_status,
     split,
     update_task,
+    load_for_edit,
+    save_file,
 )
 
 
@@ -1074,3 +1078,54 @@ def test_create_file_creates_missing_directory(tmp_path: Path) -> None:
     ff = create_file(nested)
     assert (nested / "flan.toml").is_file()
     assert ff.root.label == "b"
+
+
+# ---------------------------------------------------------------------------
+# Task status
+# ---------------------------------------------------------------------------
+
+
+def test_set_status_implemented_with_commit(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+
+    updated = set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    assert updated.status == TaskStatus.IMPLEMENTED
+    assert updated.commit == "abc123"
+
+
+def test_set_status_new_clears_commit(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+
+    updated = set_task_status(ff, task.id, TaskStatus.NEW)
+    assert updated.status == TaskStatus.NEW
+    assert updated.commit is None
+
+
+def test_set_status_complete_keeps_commit(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+
+    updated = set_task_status(ff, task.id, TaskStatus.COMPLETE)
+    assert updated.status == TaskStatus.COMPLETE
+    assert updated.commit == "abc123"
+
+
+def test_set_status_unknown_task_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        set_task_status(ff, str(uuid.uuid4()), TaskStatus.IMPLEMENTED, commit="abc123")
+
+
+def test_set_status_persists_through_save_load(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    save_file(ff)
+
+    loaded = load_for_edit(ff.path)
+    assert loaded.tasks[task.id].status == TaskStatus.IMPLEMENTED
+    assert loaded.tasks[task.id].commit == "abc123"

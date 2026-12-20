@@ -13,6 +13,7 @@ from flan.model import (
     NodeState,
     Source,
     Task,
+    TaskStatus,
     ValidationError,
     detect_conflicts,
     load,
@@ -596,3 +597,68 @@ def test_new_file_round_trip(tmp_path: Path) -> None:
     assert loaded.root.label == "test-project"
     assert len(loaded.nodes) == 1
     assert len(loaded.tasks) == 0
+
+
+# ---------------------------------------------------------------------------
+# Task status
+# ---------------------------------------------------------------------------
+
+
+def test_task_status_values() -> None:
+    assert TaskStatus.NEW == "new"
+    assert TaskStatus.IMPLEMENTED == "implemented"
+    assert TaskStatus.COMPLETE == "complete"
+
+
+def test_task_defaults_to_new(sample_flan_file: FlanFile, sample_task_id: str) -> None:
+    task = sample_flan_file.tasks[sample_task_id]
+    assert task.status == TaskStatus.NEW
+    assert task.commit is None
+
+
+def test_status_round_trip(tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str) -> None:
+    task = sample_flan_file.tasks[sample_task_id]
+    task.status = TaskStatus.IMPLEMENTED
+    task.commit = "abc123def456"
+    save(sample_flan_file)
+
+    loaded = load(sample_flan_file.path)
+    loaded_task = loaded.tasks[sample_task_id]
+    assert loaded_task.status == TaskStatus.IMPLEMENTED
+    assert loaded_task.commit == "abc123def456"
+
+
+def test_new_status_not_serialized(tmp_path: Path, sample_flan_file: FlanFile) -> None:
+    save(sample_flan_file)
+    content = sample_flan_file.path.read_text()
+    assert "status" not in content
+    assert "commit" not in content
+
+
+def test_complete_status_round_trip(tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str) -> None:
+    task = sample_flan_file.tasks[sample_task_id]
+    task.status = TaskStatus.COMPLETE
+    task.commit = "abc123"
+    save(sample_flan_file)
+
+    loaded = load(sample_flan_file.path)
+    assert loaded.tasks[sample_task_id].status == TaskStatus.COMPLETE
+
+
+def test_validate_commit_on_new_task_refused(
+    tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str
+) -> None:
+    task = sample_flan_file.tasks[sample_task_id]
+    task.commit = "abc123"  # status still NEW
+    errors = validate(sample_flan_file)
+    assert any("commit" in e and sample_task_id in e for e in errors)
+
+
+def test_load_raises_on_commit_with_new_status(
+    tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str
+) -> None:
+    task = sample_flan_file.tasks[sample_task_id]
+    task.commit = "abc123"
+    save(sample_flan_file)
+    with pytest.raises(ValidationError, match="commit"):
+        load(sample_flan_file.path)
