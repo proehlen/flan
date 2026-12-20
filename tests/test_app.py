@@ -11,8 +11,15 @@ from textual.widgets import Static, Tree
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp
-from flan.model import FlanFile, Node, NodeKind, Source, Task, save
-from flan.view import BOUNDARY_MARKER, CONFLICT_MARKER, MISSING_MARKER, ViewNode
+from flan.model import FlanFile, Node, NodeKind, Source, Task, TaskStatus, load, save
+from flan.view import (
+    BOUNDARY_MARKER,
+    COMPLETE_MARKER,
+    CONFLICT_MARKER,
+    IMPLEMENTED_MARKER,
+    MISSING_MARKER,
+    ViewNode,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -274,3 +281,96 @@ async def test_no_flan_file_shows_error_message(tmp_path: Path) -> None:
     async with app.run_test() as pilot:
         await _settle(pilot)
         assert "No flan.toml found" in _detail_text(app)
+
+
+# ---------------------------------------------------------------------------
+# Task status display and cycling
+# ---------------------------------------------------------------------------
+
+
+async def test_implemented_task_renders_marker_with_commit(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Done work", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123def456")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        rendered = next(l for l in labels if "Done work" in l)
+        assert IMPLEMENTED_MARKER in rendered
+        assert "abc123d" in rendered  # short commit
+
+
+async def test_complete_task_renders_marker(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Finished", root.id, status=TaskStatus.COMPLETE, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        rendered = next(l for l in _tree_labels(tree) if "Finished" in l)
+        assert COMPLETE_MARKER in rendered
+
+
+async def test_task_detail_shows_status_and_commit(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Detailed", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123def456")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        task_node = _find_node(tree, lambda v: v.is_task)
+        tree.select_node(task_node)
+        await _settle(pilot)
+
+        detail = _detail_text(app)
+        assert "Status: implemented" in detail
+        assert "Commit: abc123def456" in detail
+
+
+async def test_cycle_status_key_cycles_through_statuses(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Cycle me", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        task_node = _find_node(tree, lambda v: v.is_task)
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        expected = [TaskStatus.IMPLEMENTED, TaskStatus.COMPLETE, TaskStatus.NEW]
+        for status in expected:
+            await pilot.press("c")
+            await _settle(pilot)
+            loaded = load(flan_path)
+            assert loaded.tasks[task.id].status == status
+
+
+async def test_cycle_status_on_folder_does_nothing(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        folder_node = _find_node(tree, lambda v: not v.is_task and v.label == "Folder")
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+
+        await pilot.press("c")
+        await _settle(pilot)
+        # No crash, no file change
+        loaded = load(tmp_path / "flan.toml")
+        assert len(loaded.tasks) == 0

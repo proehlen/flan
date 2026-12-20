@@ -24,6 +24,7 @@ from flan.model import (
     NodeState,
     Source,
     Task,
+    TaskStatus,
     ValidationError,
     load,
     new_file,
@@ -453,6 +454,34 @@ def update_task(
     task.label = label
     task.description = description
     task.target_date = target_date
+    _validate_after(flan_file)
+    return task
+
+
+def set_task_status(
+    flan_file: FlanFile,
+    task_id: str,
+    status: TaskStatus,
+    commit: str | None = None,
+) -> Task:
+    """Set a task's status, optionally recording a reference commit.
+
+    - ``new``: clears any recorded commit.
+    - ``implemented``/``complete``: keeps any existing commit unless a new
+      one is passed.
+
+    Returns the updated task.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    task = flan_file.tasks[task_id]
+    task.status = status
+    if status == TaskStatus.NEW:
+        task.commit = None
+    elif commit is not None:
+        task.commit = commit
+
     _validate_after(flan_file)
     return task
 

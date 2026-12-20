@@ -16,8 +16,13 @@ Key bindings (also shown in the footer):
 - a: add task          f: add virtual folder   F: add real folder
 - e: edit/rename       d: delete               D: edit dependencies
 - s: split (inline → reference)                m: merge back (reference → inline)
-- t: attach directory to a virtual folder      q: quit
+- t: attach directory to a virtual folder      c: cycle task status
 - i: create a first flan file (only offered when no file is found)
+
+Task statuses: new → implemented → complete. Agents move tasks between
+new and implemented via the CLI (``flan implement``/``flan restart``,
+recording a commit hash); cycling to complete is reserved for the human
+here in the TUI.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ from flan.model import (
     NodeKind,
     NodeState,
     Source,
+    TaskStatus,
     ValidationError,
     load,
 )
@@ -64,13 +70,16 @@ from flan.operations import (
     rename_node,
     save_file,
     set_dependencies,
+    set_task_status,
     slugify,
     split,
     update_task,
 )
 from flan.view import (
     BOUNDARY_MARKER,
+    COMPLETE_MARKER,
     CONFLICT_MARKER,
+    IMPLEMENTED_MARKER,
     MISSING_MARKER,
     ViewNode,
     build_view,
@@ -102,6 +111,7 @@ class FlanApp(App):
         Binding("s", "split", "Split"),
         Binding("m", "merge_back", "Merge back"),
         Binding("t", "attach", "Attach dir"),
+        Binding("c", "cycle_status", "Status"),
         Binding("i", "create_file", "Create file", show=False),
     ]
 
@@ -224,11 +234,21 @@ class FlanApp(App):
             self._populate(child_node, child)
 
     def _label_for(self, view: ViewNode) -> Text:
-        """Build the tree label: boundary marker, label, state marker."""
+        """Build the tree label: boundary marker, label, status, state marker."""
         parts: list[tuple[str, str]] = []
         if view.boundary:
             parts.append((f"{BOUNDARY_MARKER} ", "cyan"))
-        parts.append((view.label, "" if view.is_task else "bold"))
+        label_style = "" if view.is_task else "bold"
+        task = view.task if view.is_task else None
+        if task is not None and task.status == TaskStatus.COMPLETE:
+            label_style = "dim strike"
+        parts.append((view.label, label_style))
+        if task is not None:
+            if task.status == TaskStatus.IMPLEMENTED:
+                commit = f" {task.commit[:7]}" if task.commit else ""
+                parts.append((f" {IMPLEMENTED_MARKER}{commit}", "green"))
+            elif task.status == TaskStatus.COMPLETE:
+                parts.append((f" {COMPLETE_MARKER}", "green"))
         if view.state == NodeState.CONFLICT:
             parts.append((f" {CONFLICT_MARKER}", "yellow"))
         elif view.state == NodeState.MISSING:
@@ -250,6 +270,9 @@ class FlanApp(App):
         task = view.task
         assert task is not None
         text = Text.assemble((task.label, "bold"), f"\nID: {view.short_id}")
+        text.append(f"\nStatus: {task.status.value}")
+        if task.commit:
+            text.append(f"\nCommit: {task.commit}")
         if task.description:
             text.append(f"\n\n{task.description}")
         if task.target_date is not None:
@@ -840,6 +863,35 @@ class FlanApp(App):
         self._reload(focus_id=node.id)
 
     # ------------------------------------------------------------------
+    # Status
+    # ------------------------------------------------------------------
+
+    def action_cycle_status(self) -> None:
+        """Cycle the selected task: new → implemented → complete → new.
+
+        This is the human's transition path — the CLI deliberately offers
+        no route to 'complete'.
+        """
+        if not self._editing_allowed():
+            return
+        view = self._selected()
+        if view is None or not view.is_task or view.task is None:
+            self.notify("Select a task to change its status", severity="error")
+            return
+        order = [TaskStatus.NEW, TaskStatus.IMPLEMENTED, TaskStatus.COMPLETE]
+        current = view.task.status
+        nxt = order[(order.index(current) + 1) % len(order)]
+        flan_file = view.flan_file
+        try:
+            task = set_task_status(flan_file, view.task.id, nxt)
+        except (OperationError, ValidationError) as error:
+            self._show_error("Status change failed", str(error))
+            return
+        save_file(flan_file)
+        self._notify_saved(flan_file, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
+        self._reload(focus_id=task.id)
+
+    # ------------------------------------------------------------------
     # Quit
     # ------------------------------------------------------------------
 
@@ -855,6 +907,20 @@ def main() -> None:
 
     Usage: ``flan [DIRECTORY]`` — opens the nearest flan file at or above
     DIRECTORY (default: the current working directory).
+
+    Agent/script subcommands (``flan list``, ``flan show``,
+    ``flan implement``, ``flan restart``) are routed to the CLI; see
+    ``flan --help``.
     """
-    start = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
+    args = sys.argv[1:]
+    if args and args[0] in ("list", "show", "implement", "restart"):
+        from flan.cli import cli_main
+
+        sys.exit(cli_main(args))
+    if args and args[0] in ("-h", "--help"):
+        from flan.cli import build_parser
+
+        build_parser().print_help()
+        sys.exit(0)
+    start = Path(args[0]) if args else Path.cwd()
     FlanApp(start).run()

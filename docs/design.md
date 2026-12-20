@@ -24,6 +24,15 @@ first usable release.
 - Optional long description
 - Optional target date
 - Optional dependencies on other tasks (intra-file only — see *Invariants*)
+- **Status**: `new` (default) → `implemented` → `complete`
+- Optional **commit** reference (hash), recorded when work is implemented
+
+Statuses track the life of a task. Agents (see *Agent interface*) may move
+a task between `new` and `implemented`, recording the commit hash of the
+work; only the human marks a task `complete`, in the TUI. A commit
+reference is only valid on a non-`new` task (validated on load). In TOML,
+`status` is omitted when `new` and `commit` when absent, keeping files
+clean.
 
 ### Nodes (folders)
 
@@ -95,6 +104,8 @@ label = "Draft landing page"
 description = "First pass at the copy"
 target_date = 2025-06-01
 depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
+status = "implemented"     # omitted when "new"
+commit = "a1b2c3d4e5f6"    # recorded when implemented
 ```
 
 - Reference nodes store only the path; the label always comes from the child
@@ -102,6 +113,8 @@ depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
   source of truth, no dual maintenance.
 - Paths are stored relative to the containing file's directory (portability);
   flan recomputes them on any move or split.
+- Strings are escaped on write (quotes, backslashes, newlines, tabs, carriage
+  returns) so any label or description round-trips through save/load.
 
 ## File discovery and the governing rule
 
@@ -194,6 +207,45 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - The tree view stays clean of IDs; short IDs live in the detail panel and in
   messages.
 
+## Agent interface
+
+CLI agents (Vibe, etc.) work with flan tasks through the `flan` CLI and a
+Vibe skill, not by reading or editing files directly. This keeps flan
+files machine-written only (see *Non-goals*) while letting agents read
+issues and record work.
+
+### CLI subcommands
+
+Bare `flan [DIRECTORY]` launches the TUI as before. Subcommands discover
+the governing flan file from the working directory (the same rule as the
+TUI) and write through the model/operations layer, so all invariants and
+boundary checks apply:
+
+| Command | Purpose |
+| ------- | ------- |
+| `flan list [--json] [--all] [--status S]` | List tasks with a truncated first-line description preview; defaults to the cwd-matched node's subtree |
+| `flan show <id> [--json]` | Full task detail |
+| `flan implement <id> <commit>` | Set status `implemented`, recording the commit hash |
+| `flan restart <id>` | Return to `new`, clearing the commit |
+
+- Task IDs accept git-style short prefixes (8 hex chars); ambiguous
+  prefixes are refused with the candidate list.
+- `--dir <path>` targets a different discovery directory; `--json`
+  gives machine-readable output.
+- **There is deliberately no CLI path to `complete`.** That transition is
+  reserved for the human in the TUI (key `c` cycles
+  new → implemented → complete → new). This is a convention enforced by
+  the CLI's surface, not a security boundary — the CLI cannot distinguish
+  human from agent.
+
+### Skill file
+
+`skills/flan/SKILL.md` (canonical copy in this repo) instructs agents:
+never hand-edit flan files, read via `list`/`show`, record work via
+`implement`, never mark `complete`. It is installed as a symlink at
+`~/.vibe/skills/flan/` so it loads in *every* project governed by a flan
+file (e.g. via `~/flan.toml`), not just in this repo.
+
 ## Open questions / future work
 
 - Final file extension (`flan.toml` is the working choice).
@@ -205,3 +257,6 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - External deletion of a child flan file is unrecoverable data loss (the tasks
   only existed there). Flan warns when it performs deletions itself and
   surfaces a "missing" state when found externally.
+- **Git integration (longer term):** flan could check whether an
+  `implemented` task's recorded commit has landed on the default branch and
+  offer to auto-mark it `complete`. Deliberately not attempted yet.
