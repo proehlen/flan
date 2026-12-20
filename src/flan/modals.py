@@ -17,10 +17,10 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, OptionList, Static
+from textual.widgets import Button, Input, Label, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
-from flan.model import Task
+from flan.model import Task, TaskStatus
 
 DIALOG_CSS = """
 #dialog {
@@ -100,10 +100,11 @@ class TaskFormResult:
     label: str
     description: str | None
     target_date: date | None
+    status: TaskStatus
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
-    """Add/edit form for a task: label, description, target date.
+    """Add/edit form for a task: label, description, target date, status.
 
     Enter (in any field) or the Save button submits; Escape cancels.
     """
@@ -120,12 +121,14 @@ TaskFormModal { align: center middle; }
         label: str = "",
         description: str = "",
         target_date: str = "",
+        status: TaskStatus = TaskStatus.NEW,
     ) -> None:
         super().__init__()
         self._title = title
         self._label = label
         self._description = description
         self._target_date = target_date
+        self._status = status
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
@@ -136,6 +139,12 @@ TaskFormModal { align: center middle; }
             yield Input(value=self._description, id="description")
             yield Label("Target date, YYYY-MM-DD (optional)")
             yield Input(value=self._target_date, id="target-date")
+            yield Label("Status")
+            yield Select(
+                [(s.value, s) for s in TaskStatus],
+                value=self._status,
+                id="status",
+            )
             yield Label("", id="error")
             with Horizontal(id="buttons"):
                 yield Button("Save", id="save", variant="primary")
@@ -168,7 +177,8 @@ TaskFormModal { align: center middle; }
                 error.update("Target date must be a date like 2025-06-01")
                 return
         description = self.query_one("#description", Input).value.strip() or None
-        self.dismiss(TaskFormResult(label, description, target_date))
+        status = self.query_one("#status", Select).value
+        self.dismiss(TaskFormResult(label, description, target_date, status))
 
     def action_cancel(self) -> None:
         self.dismiss(None)
