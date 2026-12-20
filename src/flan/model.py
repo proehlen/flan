@@ -345,6 +345,17 @@ def _parse_task(d: dict[str, Any]) -> Task:
     )
 
 
+def _toml_escape(value: str) -> str:
+    """Escape a string for inclusion in a TOML basic string."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
+
 def save(flan_file: FlanFile) -> None:
     """Save a FlanFile to its path as TOML."""
     lines: list[str] = []
@@ -354,7 +365,7 @@ def save(flan_file: FlanFile) -> None:
         d = _serialize_node(node)
         for key, value in d.items():
             if isinstance(value, str):
-                lines.append(f'{key} = "{value}"')
+                lines.append(f'{key} = "{_toml_escape(value)}"')
             else:
                 lines.append(f"{key} = {value}")
         lines.append("")
@@ -364,9 +375,9 @@ def save(flan_file: FlanFile) -> None:
         d = _serialize_task(task)
         for key, value in d.items():
             if isinstance(value, str):
-                lines.append(f'{key} = "{value}"')
+                lines.append(f'{key} = "{_toml_escape(value)}"')
             elif isinstance(value, list):
-                items = ", ".join(f'"{v}"' for v in value)
+                items = ", ".join(f'"{_toml_escape(v)}"' for v in value)
                 lines.append(f"{key} = [{items}]")
             else:
                 lines.append(f"{key} = {value}")

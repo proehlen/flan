@@ -37,6 +37,10 @@ flan show <task-id> --json
 Task IDs are UUIDs; the CLI accepts git-style short prefixes (first 8 hex
 chars) and errors on ambiguous prefixes.
 
+`flan list` shows a truncated first-line preview of each task's
+description under its label. Use `flan show <id>` (or `list --json`) when
+you need the full description before starting work.
+
 ## Recording work (the only write path)
 
 When you finish work on a task **and have committed it**:

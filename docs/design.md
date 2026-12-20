@@ -113,6 +113,8 @@ commit = "a1b2c3d4e5f6"    # recorded when implemented
   source of truth, no dual maintenance.
 - Paths are stored relative to the containing file's directory (portability);
   flan recomputes them on any move or split.
+- Strings are escaped on write (quotes, backslashes, newlines, tabs, carriage
+  returns) so any label or description round-trips through save/load.
 
 ## File discovery and the governing rule
 
@@ -221,7 +223,7 @@ boundary checks apply:
 
 | Command | Purpose |
 | ------- | ------- |
-| `flan list [--json] [--all] [--status S]` | List tasks; defaults to the cwd-matched node's subtree |
+| `flan list [--json] [--all] [--status S]` | List tasks with a truncated first-line description preview; defaults to the cwd-matched node's subtree |
 | `flan show <id> [--json]` | Full task detail |
 | `flan implement <id> <commit>` | Set status `implemented`, recording the commit hash |
 | `flan restart <id>` | Return to `new`, clearing the commit |

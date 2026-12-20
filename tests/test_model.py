@@ -662,3 +662,41 @@ def test_load_raises_on_commit_with_new_status(
     save(sample_flan_file)
     with pytest.raises(ValidationError, match="commit"):
         load(sample_flan_file.path)
+
+
+# ---------------------------------------------------------------------------
+# TOML string escaping
+# ---------------------------------------------------------------------------
+
+
+def test_save_escapes_special_characters(tmp_path: Path) -> None:
+    ff = new_file(tmp_path / "flan.toml", 'Quoted "root"')
+    task = Task(
+        id=str(uuid.uuid4()),
+        node=ff.root.id,
+        label='Say "hi"\nthen exit',
+        description="Line one\nLine two\twith tab and \\ backslash",
+    )
+    ff.tasks[task.id] = task
+    save(ff)
+
+    loaded = load(ff.path)
+    assert loaded.root.label == 'Quoted "root"'
+    loaded_task = loaded.tasks[task.id]
+    assert loaded_task.label == 'Say "hi"\nthen exit'
+    assert loaded_task.description == "Line one\nLine two\twith tab and \\ backslash"
+
+
+def test_save_escapes_node_fields(tmp_path: Path) -> None:
+    ff = new_file(tmp_path / "flan.toml", "root")
+    node = Node(
+        id=str(uuid.uuid4()),
+        kind=NodeKind.VIRTUAL,
+        label='Folder "quoted"',
+        parent=ff.root.id,
+    )
+    ff.nodes[node.id] = node
+    save(ff)
+
+    loaded = load(ff.path)
+    assert loaded.nodes[node.id].label == 'Folder "quoted"'

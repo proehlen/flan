@@ -26,6 +26,7 @@ from flan.model import FlanFile, Node, Task, TaskStatus, ValidationError
 from flan.operations import OperationError, set_task_status, save_file
 
 SHORT_ID_LENGTH = 8
+DESCRIPTION_PREVIEW_WIDTH = 72
 
 
 class CliError(Exception):
@@ -64,6 +65,22 @@ def subtree_node_ids(flan_file: FlanFile, node_id: str) -> set[str]:
                 result.add(child.id)
                 frontier.append(child.id)
     return result
+
+
+def description_preview(description: str | None) -> str | None:
+    """First line of a description, truncated for list output.
+
+    Returns None when there is nothing worth showing. Agents should use
+    ``flan show`` (or ``--json``) for the full text.
+    """
+    if not description:
+        return None
+    first_line = description.splitlines()[0].strip()
+    if not first_line:
+        return None
+    if len(first_line) > DESCRIPTION_PREVIEW_WIDTH:
+        first_line = first_line[: DESCRIPTION_PREVIEW_WIDTH - 1].rstrip() + "…"
+    return first_line
 
 
 def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
@@ -143,6 +160,9 @@ def cmd_list(args: argparse.Namespace) -> int:
         status = f" [{t.status.value}]" if t.status != TaskStatus.NEW else ""
         commit = f" ({t.commit[:12]})" if t.commit else ""
         print(f"{t.id[:SHORT_ID_LENGTH]}  {t.label}{status}{commit}  @ {node_label}")
+        preview = description_preview(t.description)
+        if preview is not None:
+            print(f"{' ' * (SHORT_ID_LENGTH + 2)}{preview}")
     return 0
 
 

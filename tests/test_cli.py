@@ -227,3 +227,83 @@ def test_no_cli_path_to_complete(project: Path) -> None:
                 assert "complete" not in sub_help.lower(), (
                     f"write subcommand {name} mentions complete"
                 )
+
+
+# ---------------------------------------------------------------------------
+# list: description preview
+# ---------------------------------------------------------------------------
+
+
+def test_list_shows_description_first_line(
+    project: Path, capsys: pytest.CaptureFixture
+) -> None:
+    code, out, _ = run_cli(capsys, ["list", "--dir", str(project)])
+    assert code == 0
+    # "Fix login bug" has description "Users cannot log in"
+    assert "Users cannot log in" in out
+
+
+def test_list_description_preview_truncated(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    ff = new_file(proj / "flan.toml", "proj")
+    long_desc = "x" * 200
+    add_task(ff, ff.root.id, "Long task", description=long_desc)
+    save(ff)
+
+    code, out, _ = run_cli(capsys, ["list", "--dir", str(proj)])
+    assert code == 0
+    assert "x" * 200 not in out
+    assert "…" in out
+    # Preview line respects the width limit (indented under the label)
+    preview_line = next(l for l in out.splitlines() if "…" in l)
+    assert len(preview_line.strip()) <= 72
+
+
+def test_list_description_preview_first_line_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    ff = new_file(proj / "flan.toml", "proj")
+    add_task(ff, ff.root.id, "Multi", description="First line\nSecond line")
+    save(ff)
+
+    code, out, _ = run_cli(capsys, ["list", "--dir", str(proj)])
+    assert code == 0
+    assert "First line" in out
+    assert "Second line" not in out
+
+
+def test_list_no_preview_for_empty_description(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    ff = new_file(proj / "flan.toml", "proj")
+    add_task(ff, ff.root.id, "No desc")
+    add_task(ff, ff.root.id, "Blank desc", description="\n\n")
+    save(ff)
+
+    code, out, _ = run_cli(capsys, ["list", "--dir", str(proj)])
+    assert code == 0
+    lines = [l for l in out.splitlines() if l.startswith(" ") and l.strip()]
+    assert lines == []  # no indented preview lines at all
+
+
+def test_list_json_keeps_full_description(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    ff = new_file(proj / "flan.toml", "proj")
+    full = "Line one\n" + "y" * 200
+    add_task(ff, ff.root.id, "Json task", description=full)
+    save(ff)
+
+    code, out, _ = run_cli(capsys, ["list", "--dir", str(proj), "--json"])
+    assert code == 0
+    data = json.loads(out)
+    assert data["tasks"][0]["description"] == full
