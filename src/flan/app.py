@@ -18,7 +18,13 @@ Key bindings (also shown in the footer):
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      c: cycle task status
 - y: copy the selected item's full ID to the clipboard
+- H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
+
+Completed tasks sort last within each folder. By default only the last 5
+completed tasks are shown per folder; a "show more" node appears when more
+are hidden. Press Enter on that node to expand all completed tasks in that
+folder, or use H to cycle visibility globally.
 
 Tree navigation (vim-style, also arrow keys):
 - j / down: move cursor down       k / up: move cursor up
@@ -90,6 +96,7 @@ from flan.view import (
     CONFLICT_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
+    SHOW_MORE_MARKER,
     ViewNode,
     build_view,
 )
@@ -197,6 +204,7 @@ class FlanApp(App):
         Binding("t", "attach", "Attach dir"),
         Binding("c", "cycle_status", "Status"),
         Binding("y", "copy_id", "Copy ID"),
+        Binding("H", "toggle_completed", "Toggle completed"),
         Binding("i", "create_file", "Create file", show=False),
     ]
 
@@ -211,6 +219,9 @@ class FlanApp(App):
         self._file_mtimes: dict[Path, float] = {}
         # Expansion state preserved across external reloads.
         self._expanded_ids: set[str] = set()
+        # Completed task visibility: hidden entirely, or per-folder expanded.
+        self._hide_completed: bool = False
+        self._expanded_completed: set[str] = set()
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -245,7 +256,11 @@ class FlanApp(App):
 
         self._no_file = False
         self._flan_path = result.flan_file.path
-        self.view_root = build_view(result.flan_file)
+        self.view_root = build_view(
+            result.flan_file,
+            hide_completed=self._hide_completed,
+            expanded_completed=self._expanded_completed,
+        )
         self._update_file_mtimes()
 
         root_view = self.view_root
@@ -328,6 +343,9 @@ class FlanApp(App):
     def _label_for(self, view: ViewNode) -> Text:
         """Build the tree label: boundary marker, label, status, state marker."""
         parts: list[tuple[str, str]] = []
+        if view.is_show_more:
+            parts.append((view.label, "dim italic"))
+            return Text.assemble(*parts)
         if view.boundary:
             parts.append((f"{BOUNDARY_MARKER} ", "cyan"))
         label_style = "" if view.is_task else "bold"
@@ -351,6 +369,14 @@ class FlanApp(App):
         detail = self.query_one("#detail", Static)
         if view is None:
             detail.update(Text("No selection"))
+            return
+        if view.is_show_more:
+            detail.update(
+                Text.assemble(
+                    (view.label, "bold"),
+                    "\n\nPress Enter to show all completed tasks in this folder.",
+                )
+            )
             return
         if view.is_task and view.task is not None:
             detail.update(self._task_detail(view))
@@ -401,8 +427,18 @@ class FlanApp(App):
             self._show_detail(event.node.data)
 
     def on_tree_node_selected(self, event: Tree.NodeSelected[ViewNode]) -> None:
-        if event.node.data is not None:
-            self._show_detail(event.node.data)
+        if event.node.data is None:
+            return
+        view = event.node.data
+        if view.is_show_more:
+            # Expand all completed tasks under the parent folder.
+            parent = view.parent
+            if parent is not None:
+                self._expanded_completed.add(parent.id)
+                self._hide_completed = False
+                self._reload_preserving_state()
+            return
+        self._show_detail(view)
 
     # ------------------------------------------------------------------
     # Reload after mutations
@@ -418,7 +454,11 @@ class FlanApp(App):
             return
         try:
             flan_file = load(self._flan_path)
-            view_root = build_view(flan_file)
+            view_root = build_view(
+                flan_file,
+                hide_completed=self._hide_completed,
+                expanded_completed=self._expanded_completed,
+            )
         except (ValidationError, OSError) as error:
             self._show_error("Reload failed", str(error))
             return
@@ -634,10 +674,15 @@ class FlanApp(App):
         return node.data if node is not None else None
 
     def _selected_folder(self) -> ViewNode | None:
-        """The selected folder, or the parent folder of a selected task."""
+        """The selected folder, or the parent folder of a selected task.
+
+        Show-more pseudo-nodes resolve to their parent folder.
+        """
         view = self._selected()
         if view is None:
             return None
+        if view.is_show_more:
+            return view.parent
         if view.is_task:
             return view.parent
         return view
@@ -857,6 +902,12 @@ class FlanApp(App):
         view = self._selected()
         if view is None:
             return
+        if view.is_show_more:
+            self.notify(
+                "Press Enter on this node to show all completed tasks",
+                severity="warning",
+            )
+            return
         if view.is_task:
             task = view.task
             assert task is not None
@@ -924,6 +975,12 @@ class FlanApp(App):
             return
         view = self._selected()
         if view is None:
+            return
+        if view.is_show_more:
+            self.notify(
+                "Press Enter on this node to show all completed tasks",
+                severity="warning",
+            )
             return
         if (
             not view.is_task
@@ -1186,7 +1243,7 @@ class FlanApp(App):
         if not self._editing_allowed():
             return
         view = self._selected()
-        if view is None or not view.is_task or view.task is None:
+        if view is None or view.is_show_more or not view.is_task or view.task is None:
             self.notify("Select a task to change its status", severity="error")
             return
         order = [TaskStatus.NEW, TaskStatus.IMPLEMENTED, TaskStatus.COMPLETE]
@@ -1223,8 +1280,62 @@ class FlanApp(App):
         if view is None:
             self.notify("Select an item to copy its ID", severity="warning")
             return
+        if view.is_show_more:
+            self.notify("This is a UI placeholder, not a real item", severity="warning")
+            return
         self.copy_to_clipboard(view.id)
         self.notify(f"Copied ID {view.short_id} — full ID on clipboard")
+
+    # ------------------------------------------------------------------
+    # Completed task visibility
+    # ------------------------------------------------------------------
+
+    def action_toggle_completed(self) -> None:
+        """Toggle hiding completed tasks altogether (key: H).
+
+        Cycles through three states:
+        1. Default: last 5 completed tasks shown per folder, with a
+           "show more" node for the rest.
+        2. Hidden: completed tasks are not shown at all.
+        3. All: all completed tasks shown everywhere.
+        """
+        if isinstance(self.screen, ModalScreen):
+            return
+        if self.view_root is None:
+            return
+
+        if not self._hide_completed and not self._expanded_completed:
+            # State 1 → State 2: hide all completed
+            self._hide_completed = True
+            self._expanded_completed.clear()
+            msg = "Completed tasks hidden"
+        elif self._hide_completed:
+            # State 2 → State 3: show all completed
+            self._hide_completed = False
+            # Mark all folder IDs as expanded to show all completed
+            self._expanded_completed = self._all_folder_ids()
+            msg = "All completed tasks shown"
+        else:
+            # State 3 → State 1: back to default (last 5)
+            self._hide_completed = False
+            self._expanded_completed.clear()
+            msg = "Showing last 5 completed tasks per folder"
+
+        self.notify(msg, timeout=2)
+        self._reload_preserving_state()
+
+    def _all_folder_ids(self) -> set[str]:
+        """Collect all folder node IDs in the current view tree."""
+        ids: set[str] = set()
+        if self.view_root is None:
+            return ids
+        stack = [self.view_root]
+        while stack:
+            view = stack.pop()
+            if not view.is_task and not view.is_show_more:
+                ids.add(view.id)
+            stack.extend(view.children)
+        return ids
 
     # ------------------------------------------------------------------
     # Quit

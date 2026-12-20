@@ -18,6 +18,7 @@ from flan.view import (
     CONFLICT_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
+    SHOW_MORE_MARKER,
     ViewNode,
 )
 
@@ -646,3 +647,194 @@ async def test_right_arrow_expands_or_moves_to_child(tmp_path: Path) -> None:
         assert tree.cursor_node is not None
         assert tree.cursor_node.data is not None
         assert tree.cursor_node.data.is_task
+
+
+# ---------------------------------------------------------------------------
+# Completed task visibility
+# ---------------------------------------------------------------------------
+
+
+async def test_completed_tasks_sort_last_in_tree(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_new = _task("New task", root.id, status=TaskStatus.NEW)
+    task_done = _task("Done task", root.id, status=TaskStatus.COMPLETE)
+    task_impl = _task("Implemented", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task_done, task_new, task_impl])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        # Find indices by matching label prefixes (markers are appended).
+        idx_new = next(i for i, l in enumerate(labels) if l.startswith("New task"))
+        idx_impl = next(i for i, l in enumerate(labels) if l.startswith("Implemented"))
+        idx_done = next(i for i, l in enumerate(labels) if l.startswith("Done task"))
+        # Active tasks come before completed tasks.
+        assert idx_new < idx_done
+        assert idx_impl < idx_done
+
+
+async def test_show_more_node_appears_with_many_completed(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        # Should see a show-more marker.
+        assert any(SHOW_MORE_MARKER in l and "more completed" in l for l in labels)
+        # Should see exactly 5 completed tasks.
+        done_labels = [l for l in labels if l.startswith("Done ")]
+        assert len(done_labels) == 5
+
+
+async def test_show_more_node_expands_on_enter(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        # Find and select the show-more node.
+        show_more_node = _find_node(tree, lambda v: v.is_show_more)
+        tree.move_cursor(show_more_node)
+        await _settle(pilot)
+
+        # Press Enter to expand.
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        # Now all 8 tasks should be visible, no show-more node.
+        labels = _tree_labels(tree)
+        done_labels = [l for l in labels if l.startswith("Done ")]
+        assert len(done_labels) == 8
+        assert not any(SHOW_MORE_MARKER in l for l in labels)
+
+
+async def test_toggle_completed_key_hides_completed(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_new = _task("New task", root.id, status=TaskStatus.NEW)
+    tasks_done = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(3)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], [task_new] + tasks_done)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        # Initially: new task + 3 completed visible.
+        labels = _tree_labels(tree)
+        assert any("New task" in l for l in labels)
+        assert sum(1 for l in labels if l.startswith("Done ")) == 3
+
+        # Press H to hide completed.
+        await pilot.press("H")
+        await _settle(pilot)
+
+        labels = _tree_labels(tree)
+        assert any("New task" in l for l in labels)
+        assert not any(l.startswith("Done ") for l in labels)
+
+
+async def test_toggle_completed_key_cycles_to_show_all(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        # State 1: 5 shown + show-more.
+        labels = _tree_labels(tree)
+        assert sum(1 for l in labels if l.startswith("Done ")) == 5
+        assert any(SHOW_MORE_MARKER in l for l in labels)
+
+        # Press H → State 2: hidden.
+        await pilot.press("H")
+        await _settle(pilot)
+        labels = _tree_labels(tree)
+        assert not any(l.startswith("Done ") for l in labels)
+
+        # Press H → State 3: all shown.
+        await pilot.press("H")
+        await _settle(pilot)
+        labels = _tree_labels(tree)
+        assert sum(1 for l in labels if l.startswith("Done ")) == 8
+        assert not any(SHOW_MORE_MARKER in l for l in labels)
+
+        # Press H → back to State 1: 5 shown + show-more.
+        await pilot.press("H")
+        await _settle(pilot)
+        labels = _tree_labels(tree)
+        assert sum(1 for l in labels if l.startswith("Done ")) == 5
+        assert any(SHOW_MORE_MARKER in l for l in labels)
+
+
+async def test_show_more_node_detail_panel(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        show_more_node = _find_node(tree, lambda v: v.is_show_more)
+        tree.move_cursor(show_more_node)
+        await _settle(pilot)
+
+        detail = _detail_text(app)
+        assert "more completed" in detail
+        assert "Press Enter" in detail
+
+
+async def test_cannot_delete_show_more_node(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        show_more_node = _find_node(tree, lambda v: v.is_show_more)
+        tree.move_cursor(show_more_node)
+        await _settle(pilot)
+
+        # Press d — should show a warning, not a delete modal.
+        await pilot.press("d")
+        await _settle(pilot)
+
+        # File should be unchanged.
+        loaded = load(flan_path)
+        assert len(loaded.tasks) == 8

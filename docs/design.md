@@ -215,6 +215,14 @@ Default suggestion: `./<slugified-label>`, created if missing.
   collapses an expanded folder or moves to the parent; `l` expands a collapsed
   folder or moves to the first child. This follows the convention of vim file
   explorers (NERDTree, netrw) and avoids reaching for Enter to toggle folders.
+- **Completed tasks sort last and are collapsible:** within each folder,
+  completed tasks appear after all active (new/implemented) tasks. By default
+  only the last 5 completed tasks are shown; when more are hidden, a
+  "… N more completed" pseudo-node appears at the end of the folder. Pressing
+  Enter on that node expands all completed tasks for that folder. The `H` key
+  cycles global visibility through three states: default (last 5 per folder),
+  hidden (no completed tasks shown), and all (every completed task shown
+  everywhere).
 
 ## Agent interface
 
