@@ -453,9 +453,17 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def _populate(self, tree_node: TreeNode[ViewNode], view: ViewNode) -> None:
-        """Recursively add the view's children to the tree widget."""
+        """Recursively add the view's children to the tree widget.
+
+        Tasks and show-more pseudo-nodes are leaf nodes — they can never
+        have children — so they are added with ``add_leaf()`` to suppress
+        the expand/collapse triangle indicator.
+        """
         for child in view.children:
-            child_node = tree_node.add(self._label_for(child), data=child)
+            if child.is_task or child.is_show_more:
+                child_node = tree_node.add_leaf(self._label_for(child), data=child)
+            else:
+                child_node = tree_node.add(self._label_for(child), data=child)
             self._index[child.id] = child_node
             self._populate(child_node, child)
 
