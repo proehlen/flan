@@ -251,6 +251,47 @@ never hand-edit flan files, read via `list`/`show`, record work via
 `~/.vibe/skills/flan/` so it loads in *every* project governed by a flan
 file (e.g. via `~/flan.toml`), not just in this repo.
 
+## Concurrent modification and external changes
+
+The TUI and CLI agents may modify flan files concurrently — an agent runs
+`flan implement` while the human has the TUI open. The following principles
+govern this:
+
+- **Immediate persistence.** Every TUI mutation is written to disk before
+  the next UI interaction. A crash or shutdown never loses a completed edit.
+  (This is already the case: every action handler calls `save_file()`
+  synchronously after mutating the in-memory model.)
+
+- **External change detection.** The TUI polls the mtime of every loaded
+  flan file (the top-level file plus any child files in reference subtrees)
+  on a short interval (2 seconds). When a file changes on disk and the
+  change did not originate from the TUI's own save, the TUI reloads from
+  disk and rebuilds the tree, preserving cursor position and expansion
+  state. The user sees agent changes without restarting.
+
+- **Pre-mutation freshness check.** Polling alone leaves a race window
+  between the last poll and the user's mutation. Before applying any
+  mutation, the TUI re-reads the target file from disk and compares the
+  entity being mutated against the state the TUI displayed when the user
+  initiated the action:
+  - If the entity is unchanged, the mutation is applied to the fresh
+    in-memory model (which folds in any external changes to *other*
+    entities) and saved.
+  - If the entity was modified or deleted externally, the mutation is
+    **discarded**, the view updates to the current on-disk state, and the
+    user is warned to reapply their change. The user's edit is never
+    silently overwritten, and external changes are never silently
+    clobbered.
+
+- **Own-save detection.** After the TUI saves a file, it records the new
+  mtime. The poller ignores mtime changes that match the TUI's own saves,
+  preventing redundant reloads and feedback loops.
+
+- **Modal forms.** For modal-based edits (task form, rename prompt), the
+  entity state is snapshotted when the modal opens. The freshness check on
+  save compares against that snapshot — not against the tree display,
+  which may have been updated by polling while the modal was open.
+
 ## Open questions / future work
 
 - Final file extension (`flan.toml` is the working choice).
