@@ -140,12 +140,22 @@ async def _fill_prompt(pilot, app: FlanApp, value: str) -> None:
     await _settle(pilot)
 
 
-async def _fill_directory_picker(pilot, app: FlanApp, value: str) -> None:
-    """Type a path into the open DirectoryPickerModal and submit with Enter."""
+async def _pick_directory(pilot, app: FlanApp, name: str) -> None:
+    """In the open DirectoryPickerModal, navigate into subdirectory ``name``
+    with Enter and select it with Ctrl+S."""
     screen = app.screen
     assert isinstance(screen, DirectoryPickerModal)
-    screen.query_one("#filter", Input).value = value
+    option_list = screen.query_one("#options", OptionList)
+    for i in range(option_list.option_count):
+        option = option_list.get_option_at_index(i)
+        if option.id is not None and option.id.endswith(f"/{name}"):
+            option_list.highlighted = i
+            break
+    else:
+        raise AssertionError(f"Directory '{name}' not listed in picker")
     await pilot.press("enter")
+    await _settle(pilot)
+    await pilot.press("ctrl+s")
     await _settle(pilot)
 
 
@@ -287,6 +297,7 @@ async def test_add_virtual_folder_via_ui(tmp_path: Path) -> None:
 async def test_add_real_folder_inline_via_ui(tmp_path: Path) -> None:
     root = _root("my-project")
     _write_flan(tmp_path / "flan.toml", [root])
+    (tmp_path / "website").mkdir()
 
     app = FlanApp(start=tmp_path)
     async with app.run_test() as pilot:
@@ -294,7 +305,7 @@ async def test_add_real_folder_inline_via_ui(tmp_path: Path) -> None:
         await pilot.press("F")
         await _settle(pilot)
         # Directory picker directly; the directory name becomes the label.
-        await _fill_directory_picker(pilot, app, "website")
+        await _pick_directory(pilot, app, "website")
 
         saved = load(tmp_path / "flan.toml")
         node = next(n for n in saved.nodes.values() if n.label == "website")
@@ -314,7 +325,7 @@ async def test_add_real_folder_adopts_existing_file_via_ui(tmp_path: Path) -> No
         await _settle(pilot)
         await pilot.press("F")
         await _settle(pilot)
-        await _fill_directory_picker(pilot, app, "existing")
+        await _pick_directory(pilot, app, "existing")
 
         saved = load(tmp_path / "flan.toml")
         node = next(n for n in saved.nodes.values() if n.kind == NodeKind.REFERENCE)
@@ -323,6 +334,128 @@ async def test_add_real_folder_adopts_existing_file_via_ui(tmp_path: Path) -> No
         tree = app.query_one("#tree", Tree)
         labels = _tree_labels(tree)
         assert any(BOUNDARY_MARKER in l and "Existing" in l for l in labels)
+
+
+# ---------------------------------------------------------------------------
+# Directory picker
+# ---------------------------------------------------------------------------
+
+
+def _picker_prompts(screen: DirectoryPickerModal) -> list[str]:
+    """The option prompts currently shown in a DirectoryPickerModal."""
+    option_list = screen.query_one("#options", OptionList)
+    return [
+        str(option_list.get_option_at_index(i).prompt)
+        for i in range(option_list.option_count)
+    ]
+
+
+async def _open_picker(pilot, app: FlanApp) -> DirectoryPickerModal:
+    """Press F and return the open DirectoryPickerModal."""
+    await _settle(pilot)
+    await pilot.press("F")
+    await _settle(pilot)
+    screen = app.screen
+    assert isinstance(screen, DirectoryPickerModal)
+    return screen
+
+
+async def test_directory_picker_focus_and_vim_navigation(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "beta").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        screen = await _open_picker(pilot, app)
+        option_list = screen.query_one("#options", OptionList)
+
+        # The list is focused on open, so j/k work right away.
+        assert option_list.has_focus
+        assert _picker_prompts(screen) == ["../", "alpha/", "beta/"]
+        assert option_list.highlighted == 0
+
+        await pilot.press("j")
+        await _settle(pilot)
+        assert option_list.highlighted == 1
+        await pilot.press("j")
+        await _settle(pilot)
+        assert option_list.highlighted == 2
+        # Clamped at the last option.
+        await pilot.press("j")
+        await _settle(pilot)
+        assert option_list.highlighted == 2
+        await pilot.press("k")
+        await _settle(pilot)
+        assert option_list.highlighted == 1
+
+
+async def test_directory_picker_enter_navigates_and_dotdot_goes_up(
+    tmp_path: Path,
+) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    (tmp_path / "beta").mkdir()
+    (tmp_path / "beta" / "inner").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        screen = await _open_picker(pilot, app)
+        option_list = screen.query_one("#options", OptionList)
+
+        # Enter on "beta/" navigates into it.
+        option_list.highlighted = 1
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert _picker_prompts(screen) == ["../", "inner/"]
+        assert str(tmp_path / "beta") in str(
+            screen.query_one("#current-path", Static).content
+        )
+
+        # Enter on ".." (highlighted first after rebuild) goes back up.
+        assert option_list.highlighted == 0
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert _picker_prompts(screen) == ["../", "beta/"]
+
+
+async def test_directory_picker_hidden_directories_toggle(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    (tmp_path / "visible").mkdir()
+    (tmp_path / ".secret").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        screen = await _open_picker(pilot, app)
+
+        # Hidden dot-directories are excluded by default.
+        assert _picker_prompts(screen) == ["../", "visible/"]
+
+        await pilot.press("ctrl+h")
+        await _settle(pilot)
+        assert _picker_prompts(screen) == ["../", ".secret/", "visible/"]
+
+        await pilot.press("ctrl+h")
+        await _settle(pilot)
+        assert _picker_prompts(screen) == ["../", "visible/"]
+
+
+async def test_directory_picker_escape_cancels(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _open_picker(pilot, app)
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # No folder was added.
+        saved = load(tmp_path / "flan.toml")
+        assert len(saved.nodes) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -783,6 +916,7 @@ async def test_attach_directory_via_ui(tmp_path: Path) -> None:
     root = _root("parent")
     folder = _virtual("Someday", root.id)
     _write_flan(tmp_path / "flan.toml", [root, folder])
+    (tmp_path / "someday").mkdir()
 
     app = FlanApp(start=tmp_path)
     async with app.run_test() as pilot:
@@ -791,7 +925,7 @@ async def test_attach_directory_via_ui(tmp_path: Path) -> None:
         await pilot.press("t")
         await _settle(pilot)
 
-        await _fill_directory_picker(pilot, app, "someday")
+        await _pick_directory(pilot, app, "someday")
 
         saved = load(tmp_path / "flan.toml")
         node = saved.nodes[folder.id]
@@ -806,6 +940,7 @@ async def test_attach_directory_placement_error_shown(tmp_path: Path) -> None:
     folder = _virtual("Someday", root.id)
     other = _real("Other", root.id, "taken")
     _write_flan(tmp_path / "flan.toml", [root, folder, other])
+    (tmp_path / "taken").mkdir()
 
     app = FlanApp(start=tmp_path)
     async with app.run_test() as pilot:
@@ -814,7 +949,7 @@ async def test_attach_directory_placement_error_shown(tmp_path: Path) -> None:
         await pilot.press("t")
         await _settle(pilot)
         # "taken" is already represented by another node.
-        await _fill_directory_picker(pilot, app, "taken")
+        await _pick_directory(pilot, app, "taken")
 
         text = _message_text(app)
         assert "already represented" in text
