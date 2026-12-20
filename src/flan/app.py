@@ -17,6 +17,7 @@ Key bindings (also shown in the footer):
 - e: edit/rename       d: delete               D: edit dependencies
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      q: quit
+- i: create a first flan file (only offered when no file is found)
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ from flan.operations import (
     add_task,
     add_virtual_folder,
     attach_directory,
+    create_file,
     delete_node,
     delete_task,
     merge_back,
@@ -100,6 +102,7 @@ class FlanApp(App):
         Binding("s", "split", "Split"),
         Binding("m", "merge_back", "Merge back"),
         Binding("t", "attach", "Attach dir"),
+        Binding("i", "create_file", "Create file", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -107,6 +110,7 @@ class FlanApp(App):
         self.start = start or Path.cwd()
         self.view_root: ViewNode | None = None
         self._flan_path: Path | None = None
+        self._no_file = False  # True when no flan file was found at startup
         self._index: dict[str, TreeNode[ViewNode]] = {}
 
     def compose(self) -> ComposeResult:
@@ -120,15 +124,28 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
+        self._bootstrap()
+
+    def _bootstrap(self) -> None:
+        """Discover, load, and populate the tree.
+
+        Also called after creating a first flan file, so the app opens
+        the new file without a restart.
+        """
         tree = self.query_one("#tree", Tree)
         try:
             result = discover(self.start)
-            self._flan_path = result.flan_file.path
-            self.view_root = build_view(result.flan_file)
-        except (DiscoveryError, ValidationError) as error:
+        except DiscoveryError as error:
+            self._show_no_file_state(error)
+            return
+        except ValidationError as error:
             tree.root.label = Text("Flan — error", style="bold red")
             self.query_one("#detail", Static).update(Text(str(error)))
             return
+
+        self._no_file = False
+        self._flan_path = result.flan_file.path
+        self.view_root = build_view(result.flan_file)
 
         root_view = self.view_root
         tree.root.label = self._label_for(root_view)
@@ -151,6 +168,49 @@ class FlanApp(App):
 
         for message in result.messages:
             self.notify(message, severity="warning", timeout=10)
+
+    def _show_no_file_state(self, error: DiscoveryError) -> None:
+        """No flan file exists yet: explain and offer first-run creation."""
+        self._no_file = True
+        self.view_root = None
+        self._flan_path = None
+        self._index.clear()
+        tree = self.query_one("#tree", Tree)
+        tree.root.label = Text("Flan — no file found", style="bold yellow")
+        tree.root.remove_children()
+        self.query_one("#detail", Static).update(
+            Text.assemble(
+                str(error),
+                (
+                    f"\n\nPress i to create a new flan file in "
+                    f"{self.start.resolve()}",
+                    "bold",
+                ),
+                (
+                    "\nThe root folder is labeled after the directory; "
+                    "rename it afterwards with e.",
+                    "",
+                ),
+            )
+        )
+
+    def action_create_file(self) -> None:
+        """Create the first flan file in the start directory (key: i).
+
+        Only live in the no-file state; ignored while a modal is open.
+        """
+        if isinstance(self.screen, ModalScreen) or not self._no_file:
+            return
+        try:
+            flan_file = create_file(self.start)
+        except OperationError as error:
+            self.notify(str(error), severity="error")
+            return
+        self.notify(
+            f"Created {flan_file.path} — root labeled "
+            f"'{flan_file.root.label}' ({flan_file.root.id[:8]})"
+        )
+        self._bootstrap()
 
     # ------------------------------------------------------------------
     # Tree rendering (unchanged from M3)

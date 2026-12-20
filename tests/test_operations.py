@@ -27,6 +27,7 @@ from flan.operations import (
     add_task,
     add_virtual_folder,
     attach_directory,
+    create_file,
     delete_node,
     delete_task,
     edit_task,
@@ -1032,3 +1033,44 @@ def test_update_task_unknown_refused(tmp_path: Path) -> None:
         update_task(
             ff, str(uuid.uuid4()), label="X", description=None, target_date=None
         )
+
+
+# ---------------------------------------------------------------------------
+# Create file (first run)
+# ---------------------------------------------------------------------------
+
+
+def test_create_file_labels_root_after_directory(tmp_path: Path) -> None:
+    project = tmp_path / "my-project"
+    project.mkdir()
+
+    ff = create_file(project)
+
+    assert ff.path == (project / "flan.toml").resolve()
+    assert (project / "flan.toml").is_file()
+    assert ff.root.label == "my-project"
+    assert ff.root.kind == NodeKind.ROOT
+    # Round-trips through load and validates.
+    loaded = load(project / "flan.toml")
+    assert loaded.root.label == "my-project"
+    assert validate(loaded) == []
+
+
+def test_create_file_custom_label(tmp_path: Path) -> None:
+    ff = create_file(tmp_path, root_label="Custom")
+    assert ff.root.label == "Custom"
+
+
+def test_create_file_refuses_when_file_exists(tmp_path: Path) -> None:
+    create_file(tmp_path)
+    with pytest.raises(OperationError, match="already exists"):
+        create_file(tmp_path)
+    # The existing file is untouched.
+    assert load(tmp_path / "flan.toml").root.label == tmp_path.name
+
+
+def test_create_file_creates_missing_directory(tmp_path: Path) -> None:
+    nested = tmp_path / "a" / "b"
+    ff = create_file(nested)
+    assert (nested / "flan.toml").is_file()
+    assert ff.root.label == "b"

@@ -805,3 +805,63 @@ async def test_dependency_picker_arrow_navigation(tmp_path: Path) -> None:
 
         saved = load(tmp_path / "flan.toml")
         assert saved.tasks[a.id].depends_on == [c.id]
+
+
+# ---------------------------------------------------------------------------
+# First-run creation (no flan file found)
+# ---------------------------------------------------------------------------
+
+
+async def test_no_file_state_offers_creation(tmp_path: Path) -> None:
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        detail = app.query_one("#detail", Static).content
+        text = detail.plain if isinstance(detail, Text) else str(detail)
+        assert "No flan.toml found" in text
+        assert "Press i to create" in text
+        assert str(tmp_path.resolve()) in text
+
+
+async def test_create_first_file_via_ui(tmp_path: Path) -> None:
+    project = tmp_path / "my-project"
+    project.mkdir()
+
+    app = FlanApp(start=project)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("i")
+        await _settle(pilot)
+
+        # File created, root labeled after the directory, tree populated.
+        assert (project / "flan.toml").is_file()
+        saved = load(project / "flan.toml")
+        assert saved.root.label == "my-project"
+
+        tree = app.query_one("#tree", Tree)
+        assert "my-project" in _tree_labels(tree)
+
+        # The app is now fully editable: add a task to the new root.
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="First task")
+        saved = load(project / "flan.toml")
+        assert any(t.label == "First task" for t in saved.tasks.values())
+
+
+async def test_create_key_ignored_when_file_exists(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    before = (tmp_path / "flan.toml").read_text()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("i")
+        await _settle(pilot)
+
+        # Nothing changed: no new file, no modal, file untouched.
+        assert (tmp_path / "flan.toml").read_text() == before
+        assert not isinstance(app.screen, TextPromptModal)
+        tree = app.query_one("#tree", Tree)
+        assert "my-project" in _tree_labels(tree)

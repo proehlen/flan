@@ -157,6 +157,29 @@ def _validate_after(flan_file: FlanFile) -> None:
 
 
 # ---------------------------------------------------------------------------
+# File creation (first run)
+# ---------------------------------------------------------------------------
+
+
+def create_file(dir_path: Path, root_label: str | None = None) -> FlanFile:
+    """Create a new flan file in ``dir_path`` with a single root node.
+
+    The root is labeled after the directory unless ``root_label`` is
+    given (it can be renamed in the UI afterwards). Refuses if a flan
+    file already exists there. Returns the saved FlanFile.
+    """
+    dir_path = dir_path.resolve()
+    path = dir_path / FLAN_FILENAME
+    if path.exists():
+        raise OperationError(f"A {FLAN_FILENAME} already exists at {path}")
+
+    label = root_label or dir_path.name or "root"
+    flan_file = new_file(path, label)
+    save_file(flan_file)
+    return flan_file
+
+
+# ---------------------------------------------------------------------------
 # Add virtual folder
 # ---------------------------------------------------------------------------
 
