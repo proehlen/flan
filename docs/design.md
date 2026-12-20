@@ -248,16 +248,16 @@ Default suggestion: `./<slugified-label>`, created if missing.
   (or a selected task's parent folder). `p` for paste follows vim muscle
   memory; `x` for cut is a common TUI convention that avoids conflicting
   with `d` (delete). Only one item is on the clipboard at a time.
-- **Completed tasks sort last and are collapsible:** within each folder,
-  completed tasks appear after all active (new/implemented) tasks, ordered
-  by `status_changed_at` descending (most recently completed first; tasks
-  without a timestamp sort to the bottom). By default only the first 5
-  completed tasks are shown; when more are hidden, a "… N more completed"
-  pseudo-node appears at the end of the folder. Pressing Enter on that node
-  expands all completed tasks for that folder. The `H` key cycles global
-  visibility through three states: default (first 5 per folder), hidden
-  (no completed tasks shown), and all (every completed task shown
-  everywhere).
+- **Task sorting within folders:** implemented tasks appear first, then
+  new tasks, then completed tasks last. Within each status group, tasks
+  preserve file order. Completed tasks are ordered by `status_changed_at`
+  descending (most recently completed first; tasks without a timestamp
+  sort to the bottom). By default only the first 5 completed tasks are
+  shown; when more are hidden, a "… N more completed" pseudo-node appears
+  at the end of the folder. Pressing Enter on that node expands all
+  completed tasks for that folder. The `H` key cycles global visibility
+  through three states: default (first 5 per folder), hidden (no completed
+  tasks shown), and all (every completed task shown everywhere).
 - **Session state persistence:** the TUI remembers which folders were
   expanded, the cursor position, and completed-task visibility settings
   across sessions. State is stored per flan file in the XDG state directory

@@ -260,23 +260,32 @@ def test_task_detail_fields_carried_into_view(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_completed_tasks_sort_last(tmp_path: Path) -> None:
+def test_implemented_tasks_sort_first_completed_last(tmp_path: Path) -> None:
     root = _root("parent")
     task_new = _task("New task", root.id, status=TaskStatus.NEW)
     task_done = _task("Done task", root.id, status=TaskStatus.COMPLETE)
     task_impl = _task("Implemented task", root.id, status=TaskStatus.IMPLEMENTED)
     task_done2 = _task("Done task 2", root.id, status=TaskStatus.COMPLETE)
+    task_impl2 = _task("Implemented task 2", root.id, status=TaskStatus.IMPLEMENTED)
+    task_new2 = _task("New task 2", root.id, status=TaskStatus.NEW)
     _write_flan(
         tmp_path / "flan.toml",
         [root],
-        [task_done, task_new, task_done2, task_impl],
+        [task_done, task_new, task_done2, task_impl, task_impl2, task_new2],
     )
 
     view = build_view(load(tmp_path / "flan.toml"))
 
     labels = [c.label for c in view.children]
-    # Active tasks first (in file order), then completed tasks.
-    assert labels == ["New task", "Implemented task", "Done task", "Done task 2"]
+    # Implemented tasks first (in file order), then new tasks, then completed.
+    assert labels == [
+        "Implemented task",
+        "Implemented task 2",
+        "New task",
+        "New task 2",
+        "Done task",
+        "Done task 2",
+    ]
 
 
 def test_completed_tasks_limited_to_five_by_default(tmp_path: Path) -> None:
