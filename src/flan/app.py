@@ -20,6 +20,11 @@ Key bindings (also shown in the footer):
 - y: copy the selected item's full ID to the clipboard
 - i: create a first flan file (only offered when no file is found)
 
+Tree navigation (vim-style, also arrow keys):
+- j / down: move cursor down       k / up: move cursor up
+- h / left: collapse folder, or move to parent if already collapsed
+- l / right: expand folder, or move to first child if already expanded
+
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
 recording a commit hash); changing status (including to complete) is
@@ -117,6 +122,54 @@ def _node_state(node: Node) -> tuple:
     return (node.kind, node.label, node.parent, node.path, node.source)
 
 
+class FlanTree(Tree[ViewNode]):
+    """Tree widget with vim-style navigation keybindings.
+
+    Adds h/j/k/l (and left/right arrows) for tree navigation, following
+    the convention used in vim file explorers (NERDTree, netrw) and other
+    TUI tools:
+
+    - j / down: move cursor down
+    - k / up: move cursor up
+    - h / left: collapse the current node if expanded; if already collapsed
+      or a leaf, move cursor to the parent node
+    - l / right: expand the current node if it has children and is collapsed;
+      if already expanded, move cursor to the first child
+
+    The h/l keys also solve the ergonomic problem of reaching for Enter to
+    toggle folders — expansion is controlled from the home row.
+    """
+
+    BINDINGS = [
+        Binding("j", "cursor_down", "Down", show=False),
+        Binding("k", "cursor_up", "Up", show=False),
+        Binding("h", "collapse_or_parent", "Collapse/Parent", show=False),
+        Binding("l", "expand_or_child", "Expand/Child", show=False),
+        Binding("left", "collapse_or_parent", "Collapse/Parent", show=False),
+        Binding("right", "expand_or_child", "Expand/Child", show=False),
+    ]
+
+    def action_collapse_or_parent(self) -> None:
+        """Collapse the current node, or move to parent if already collapsed."""
+        node = self.cursor_node
+        if node is None:
+            return
+        if node.is_expanded and node.children:
+            node.collapse()
+        elif node.parent is not None:
+            self.move_cursor(node.parent)
+
+    def action_expand_or_child(self) -> None:
+        """Expand the current node, or move to first child if already expanded."""
+        node = self.cursor_node
+        if node is None:
+            return
+        if node.allow_expand and not node.is_expanded:
+            node.expand()
+        elif node.is_expanded and node.children:
+            self.move_cursor(node.children[0])
+
+
 class FlanApp(App):
     """Flan TUI — read-write tree editor for flan files."""
 
@@ -161,7 +214,7 @@ class FlanApp(App):
 
     def compose(self) -> ComposeResult:
         with Horizontal():
-            yield Tree("Flan", id="tree")
+            yield FlanTree("Flan", id="tree")
             yield Static(id="detail")
         yield Footer()
 
@@ -179,7 +232,7 @@ class FlanApp(App):
         Also called after creating a first flan file, so the app opens
         the new file without a restart.
         """
-        tree = self.query_one("#tree", Tree)
+        tree = self.query_one("#tree", FlanTree)
         try:
             result = discover(self.start)
         except DiscoveryError as error:
@@ -224,7 +277,7 @@ class FlanApp(App):
         self._flan_path = None
         self._index.clear()
         self._file_mtimes.clear()
-        tree = self.query_one("#tree", Tree)
+        tree = self.query_one("#tree", FlanTree)
         tree.root.label = Text("Flan — no file found", style="bold yellow")
         tree.root.remove_children()
         self.query_one("#detail", Static).update(
@@ -372,7 +425,7 @@ class FlanApp(App):
 
         self.view_root = view_root
         self._update_file_mtimes()
-        tree = self.query_one("#tree", Tree)
+        tree = self.query_one("#tree", FlanTree)
         tree.root.remove_children()
         self._index.clear()
         tree.root.label = self._label_for(view_root)
@@ -460,7 +513,7 @@ class FlanApp(App):
     def _capture_expansion_state(self) -> None:
         """Record which tree nodes are currently expanded."""
         self._expanded_ids.clear()
-        tree = self.query_one("#tree", Tree)
+        tree = self.query_one("#tree", FlanTree)
 
         def walk(node: TreeNode[ViewNode]) -> None:
             if node.is_expanded and node.data is not None:
@@ -480,7 +533,7 @@ class FlanApp(App):
     def _reload_preserving_state(self) -> None:
         """Reload from disk, preserving cursor position and expansion state."""
         self._capture_expansion_state()
-        tree = self.query_one("#tree", Tree)
+        tree = self.query_one("#tree", FlanTree)
         cursor_id = (
             tree.cursor_node.data.id
             if tree.cursor_node is not None and tree.cursor_node.data is not None
@@ -576,7 +629,7 @@ class FlanApp(App):
         return self.view_root is not None
 
     def _selected(self) -> ViewNode | None:
-        tree = self.query_one("#tree", Tree)
+        tree = self.query_one("#tree", FlanTree)
         node = tree.cursor_node
         return node.data if node is not None else None
 

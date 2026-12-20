@@ -210,6 +210,11 @@ Default suggestion: `./<slugified-label>`, created if missing.
   dependency picker only ever offers tasks from the same file.
 - The tree view stays clean of IDs; short IDs live in the detail panel and in
   messages.
+- **Vim-style tree navigation:** `h`/`j`/`k`/`l` (and arrow keys) navigate the
+  tree without leaving the home row. `j`/`k` move the cursor down/up; `h`
+  collapses an expanded folder or moves to the parent; `l` expands a collapsed
+  folder or moves to the first child. This follows the convention of vim file
+  explorers (NERDTree, netrw) and avoids reaching for Enter to toggle folders.
 
 ## Agent interface
 
