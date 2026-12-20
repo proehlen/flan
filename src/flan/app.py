@@ -26,10 +26,11 @@ Cut/paste moves tasks and folders within or across files. Cross-file moves
 go through boundary validation (dependency edges) and path recomputation
 (real/reference nodes must stay within the target file's governed region).
 
-Completed tasks sort last within each folder. By default only the last 5
-completed tasks are shown per folder; a "show more" node appears when more
-are hidden. Press Enter on that node to expand all completed tasks in that
-folder, or use H to cycle visibility globally.
+Completed tasks sort last within each folder, ordered by status change time
+(most recently completed first). By default only the first 5 completed tasks
+are shown per folder; a "show more" node appears when more are hidden.
+Press Enter on that node to expand all completed tasks in that folder, or
+use H to cycle visibility globally.
 
 Session state (expanded folders, cursor position, completed-task visibility)
 is persisted across sessions in the XDG state directory, keyed by flan file
@@ -145,6 +146,7 @@ def _task_state(task: Task) -> tuple:
         task.target_date,
         task.status,
         task.commit,
+        task.status_changed_at,
         tuple(task.depends_on),
     )
 
@@ -499,6 +501,8 @@ class FlanApp(App):
         assert task is not None
         text = Text.assemble((task.label, "bold"), f"\nID: {view.short_id}")
         text.append(f"\nStatus: {task.status.value}")
+        if task.status_changed_at is not None:
+            text.append(f"\nStatus changed: {task.status_changed_at.isoformat()}")
         if task.commit:
             text.append(f"\nCommit: {task.commit}")
         if task.description:

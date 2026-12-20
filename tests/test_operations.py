@@ -1133,6 +1133,109 @@ def test_set_status_persists_through_save_load(tmp_path: Path) -> None:
     assert loaded.tasks[task.id].commit == "abc123"
 
 
+def test_set_status_records_status_changed_at(tmp_path: Path) -> None:
+    """status_changed_at is set when the status changes."""
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    assert task.status_changed_at is None
+
+    updated = set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    assert updated.status_changed_at is not None
+
+
+def test_set_status_same_status_does_not_update_timestamp(tmp_path: Path) -> None:
+    """Setting the same status again does not change the timestamp."""
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    first_ts = ff.tasks[task.id].status_changed_at
+
+    # Set to the same status again
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="def456")
+    assert ff.tasks[task.id].status_changed_at == first_ts
+
+
+def test_set_status_updates_timestamp_on_change(tmp_path: Path) -> None:
+    """Each actual status change updates the timestamp."""
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    ts1 = ff.tasks[task.id].status_changed_at
+
+    set_task_status(ff, task.id, TaskStatus.COMPLETE)
+    ts2 = ff.tasks[task.id].status_changed_at
+
+    assert ts2 is not None
+    assert ts1 is not None
+    assert ts2 >= ts1
+
+
+def test_status_changed_at_round_trip(tmp_path: Path) -> None:
+    """status_changed_at survives save/load."""
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.COMPLETE)
+    save_file(ff)
+
+    loaded = load_for_edit(ff.path)
+    assert loaded.tasks[task.id].status_changed_at is not None
+
+
+def test_split_preserves_status_and_timestamp(tmp_path: Path) -> None:
+    """Split preserves task status, commit, and status_changed_at."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    real = _add_real_inline(ff, root_id, "Website", "website")
+    task = _add_task_to(ff, real.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    original_ts = ff.tasks[task.id].status_changed_at
+    save(ff)
+
+    parent, child = split(ff, real.id)
+
+    moved = child.tasks[task.id]
+    assert moved.status == TaskStatus.IMPLEMENTED
+    assert moved.commit == "abc123"
+    assert moved.status_changed_at == original_ts
+
+
+def test_merge_back_preserves_status_and_timestamp(tmp_path: Path) -> None:
+    """Merge back preserves task status, commit, and status_changed_at."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    ref = _add_reference(ff, root_id, "blog", "blog")
+    save(ff)
+
+    blog_dir = tmp_path / "blog"
+    blog_dir.mkdir()
+    child = new_file(blog_dir / "flan.toml", "blog")
+    child.nodes[ref.id] = Node(id=ref.id, kind=NodeKind.ROOT, label="blog")
+    old_root_id = next(
+        nid for nid, n in child.nodes.items() if n.kind == NodeKind.ROOT and nid != ref.id
+    )
+    del child.nodes[old_root_id]
+
+    from datetime import datetime, timezone
+    ts = datetime(2025, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    task = Task(
+        id=str(uuid.uuid4()),
+        node=ref.id,
+        label="Write post",
+        status=TaskStatus.COMPLETE,
+        commit="abc123",
+        status_changed_at=ts,
+    )
+    child.tasks[task.id] = task
+    save(child)
+
+    result = merge_back(ff, ref.id)
+
+    moved = result.tasks[task.id]
+    assert moved.status == TaskStatus.COMPLETE
+    assert moved.commit == "abc123"
+    assert moved.status_changed_at == ts
+
+
 # ---------------------------------------------------------------------------
 # Move operations (cut/paste)
 # ---------------------------------------------------------------------------

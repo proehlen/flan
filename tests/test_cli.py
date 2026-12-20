@@ -121,7 +121,7 @@ def test_show_full_detail(project: Path, capsys: pytest.CaptureFixture) -> None:
     assert code == 0
     assert task.id in out
     assert "Fix login bug" in out
-    assert "Status:      new" in out
+    assert "Status:         new" in out
     assert "Users cannot log in" in out
 
 

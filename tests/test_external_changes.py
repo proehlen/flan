@@ -64,13 +64,16 @@ async def _settle(pilot) -> None:
 
 
 def test_task_state_captures_all_persisted_fields() -> None:
+    from datetime import datetime, timezone
+    ts = datetime(2025, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
     t = Task(
         id="x", node="n", label="Label", description="Desc",
         status=TaskStatus.IMPLEMENTED, commit="abc123",
+        status_changed_at=ts,
         depends_on=["dep1", "dep2"],
     )
     state = _task_state(t)
-    assert state == ("Label", "Desc", None, TaskStatus.IMPLEMENTED, "abc123", ("dep1", "dep2"))
+    assert state == ("Label", "Desc", None, TaskStatus.IMPLEMENTED, "abc123", ts, ("dep1", "dep2"))
 
 
 def test_task_state_detects_status_change() -> None:

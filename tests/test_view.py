@@ -289,16 +289,83 @@ def test_completed_tasks_limited_to_five_by_default(tmp_path: Path) -> None:
 
     view = build_view(load(tmp_path / "flan.toml"))
 
-    # Should show last 5 completed + a show-more node.
+    # Tasks without status_changed_at all sort equally (to the bottom),
+    # preserving file order. First 5 shown + a show-more node.
     task_labels = [c.label for c in view.children if not c.is_show_more]
     assert len(task_labels) == COMPLETED_TASK_LIMIT
-    assert task_labels == [f"Done {i}" for i in range(3, 8)]
+    assert task_labels == [f"Done {i}" for i in range(0, 5)]
 
     show_more = [c for c in view.children if c.is_show_more]
     assert len(show_more) == 1
     assert show_more[0].hidden_count == 3
     assert SHOW_MORE_MARKER in show_more[0].label
     assert "3 more" in show_more[0].label
+
+
+def test_completed_tasks_sorted_by_status_changed_at_descending(tmp_path: Path) -> None:
+    """Most recently completed tasks appear first."""
+    from datetime import datetime, timezone
+
+    root = _root("parent")
+    t1 = datetime(2025, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2025, 1, 3, 10, 0, 0, tzinfo=timezone.utc)
+    t3 = datetime(2025, 1, 2, 10, 0, 0, tzinfo=timezone.utc)
+
+    task_old = _task("Oldest", root.id, status=TaskStatus.COMPLETE, status_changed_at=t1)
+    task_newest = _task("Newest", root.id, status=TaskStatus.COMPLETE, status_changed_at=t2)
+    task_middle = _task("Middle", root.id, status=TaskStatus.COMPLETE, status_changed_at=t3)
+    # Written in non-sorted order to prove sorting happens.
+    _write_flan(tmp_path / "flan.toml", [root], [task_old, task_newest, task_middle])
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    labels = [c.label for c in view.children]
+    assert labels == ["Newest", "Middle", "Oldest"]
+
+
+def test_completed_tasks_without_timestamp_sort_to_bottom(tmp_path: Path) -> None:
+    """Tasks with no status_changed_at appear after timestamped ones."""
+    from datetime import datetime, timezone
+
+    root = _root("parent")
+    t1 = datetime(2025, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+
+    task_no_ts = _task("No timestamp", root.id, status=TaskStatus.COMPLETE)
+    task_with_ts = _task("Has timestamp", root.id, status=TaskStatus.COMPLETE, status_changed_at=t1)
+    _write_flan(tmp_path / "flan.toml", [root], [task_no_ts, task_with_ts])
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    labels = [c.label for c in view.children]
+    assert labels == ["Has timestamp", "No timestamp"]
+
+
+def test_completed_tasks_sorting_with_limit(tmp_path: Path) -> None:
+    """When sorted by timestamp, the first 5 (most recent) are shown."""
+    from datetime import datetime, timedelta, timezone
+
+    root = _root("parent")
+    base = datetime(2025, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    tasks = [
+        _task(
+            f"Done {i}",
+            root.id,
+            status=TaskStatus.COMPLETE,
+            status_changed_at=base + timedelta(hours=i),
+        )
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    # Most recent first: Done 7, Done 6, ..., Done 3 shown; Done 0-2 hidden.
+    task_labels = [c.label for c in view.children if not c.is_show_more]
+    assert task_labels == [f"Done {i}" for i in range(7, 2, -1)]
+
+    show_more = [c for c in view.children if c.is_show_more]
+    assert len(show_more) == 1
+    assert show_more[0].hidden_count == 3
 
 
 def test_show_all_completed_shows_everything(tmp_path: Path) -> None:

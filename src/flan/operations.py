@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from flan.model import (
@@ -470,13 +470,18 @@ def set_task_status(
     - ``implemented``/``complete``: keeps any existing commit unless a new
       one is passed.
 
+    Records ``status_changed_at`` as the current UTC time whenever the
+    status actually changes.
+
     Returns the updated task.
     """
     if task_id not in flan_file.tasks:
         raise OperationError(f"Task {task_id} not found")
 
     task = flan_file.tasks[task_id]
-    task.status = status
+    if task.status != status:
+        task.status = status
+        task.status_changed_at = datetime.now(timezone.utc)
     if status == TaskStatus.NEW:
         task.commit = None
     elif commit is not None:
@@ -686,6 +691,9 @@ def split(
             description=task.description,
             target_date=task.target_date,
             depends_on=list(task.depends_on),
+            status=task.status,
+            commit=task.commit,
+            status_changed_at=task.status_changed_at,
         )
         child_file.tasks[tid] = moved_task
 
@@ -826,6 +834,9 @@ def merge_back(
             description=task.description,
             target_date=task.target_date,
             depends_on=list(task.depends_on),
+            status=task.status,
+            commit=task.commit,
+            status_changed_at=task.status_changed_at,
         )
 
     # Convert reference → real inline

@@ -645,6 +645,27 @@ def test_complete_status_round_trip(tmp_path: Path, sample_flan_file: FlanFile, 
     assert loaded.tasks[sample_task_id].status == TaskStatus.COMPLETE
 
 
+def test_status_changed_at_round_trip(tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str) -> None:
+    """status_changed_at survives save/load."""
+    from datetime import datetime, timezone
+
+    ts = datetime(2025, 6, 1, 12, 30, 45, tzinfo=timezone.utc)
+    task = sample_flan_file.tasks[sample_task_id]
+    task.status = TaskStatus.IMPLEMENTED
+    task.status_changed_at = ts
+    save(sample_flan_file)
+
+    loaded = load(sample_flan_file.path)
+    assert loaded.tasks[sample_task_id].status_changed_at == ts
+
+
+def test_status_changed_at_absent_when_none(tmp_path: Path, sample_flan_file: FlanFile) -> None:
+    """status_changed_at is omitted from TOML when None."""
+    save(sample_flan_file)
+    content = sample_flan_file.path.read_text()
+    assert "status_changed_at" not in content
+
+
 def test_validate_commit_on_new_task_refused(
     tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str
 ) -> None:
