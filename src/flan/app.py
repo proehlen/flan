@@ -855,6 +855,20 @@ def main() -> None:
 
     Usage: ``flan [DIRECTORY]`` — opens the nearest flan file at or above
     DIRECTORY (default: the current working directory).
+
+    Agent/script subcommands (``flan list``, ``flan show``,
+    ``flan implement``, ``flan restart``) are routed to the CLI; see
+    ``flan --help``.
     """
-    start = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
+    args = sys.argv[1:]
+    if args and args[0] in ("list", "show", "implement", "restart"):
+        from flan.cli import cli_main
+
+        sys.exit(cli_main(args))
+    if args and args[0] in ("-h", "--help"):
+        from flan.cli import build_parser
+
+        build_parser().print_help()
+        sys.exit(0)
+    start = Path(args[0]) if args else Path.cwd()
     FlanApp(start).run()
