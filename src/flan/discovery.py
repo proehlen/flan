@@ -91,7 +91,7 @@ def match_node(flan_file: FlanFile, cwd: Path) -> Node:
     return best_node
 
 
-def _format_messages(flan_file: FlanFile) -> list[str]:
+def format_messages(flan_file: FlanFile) -> list[str]:
     """Build human-readable messages for conflict/missing node states."""
     messages: list[str] = []
     for node in flan_file.nodes.values():
@@ -130,7 +130,7 @@ def discover(start: Path) -> DiscoveryResult:
 
     flan_file = load(flan_path)
     matched = match_node(flan_file, start)
-    messages = _format_messages(flan_file)
+    messages = format_messages(flan_file)
 
     return DiscoveryResult(
         flan_file=flan_file,

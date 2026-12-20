@@ -67,7 +67,7 @@ class PlacementError(OperationError):
 # ---------------------------------------------------------------------------
 
 
-def _slugify(label: str) -> str:
+def slugify(label: str) -> str:
     """Convert a label to a filesystem-safe slug."""
     slug = label.lower()
     slug = re.sub(r"[^a-z0-9]+", "-", slug)
@@ -407,6 +407,33 @@ def edit_task(
     return task
 
 
+def update_task(
+    flan_file: FlanFile,
+    task_id: str,
+    *,
+    label: str,
+    description: str | None,
+    target_date: date | None,
+) -> Task:
+    """Full-update a task's label, description, and target date.
+
+    Unlike ``edit_task`` (partial update), every field is replaced; pass
+    None for description/target_date to clear them. Returns the updated
+    task.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+    if not label:
+        raise OperationError("Label must not be empty")
+
+    task = flan_file.tasks[task_id]
+    task.label = label
+    task.description = description
+    task.target_date = target_date
+    _validate_after(flan_file)
+    return task
+
+
 def delete_task(flan_file: FlanFile, task_id: str) -> None:
     """Delete a task. Also removes it from any depends_on lists."""
     if task_id not in flan_file.tasks:
@@ -419,6 +446,99 @@ def delete_task(flan_file: FlanFile, task_id: str) -> None:
             task.depends_on.remove(task_id)
 
     _validate_after(flan_file)
+
+
+# ---------------------------------------------------------------------------
+# Folder operations
+# ---------------------------------------------------------------------------
+
+
+def delete_node(flan_file: FlanFile, node_id: str) -> None:
+    """Delete a folder node and its subtree from the file.
+
+    Removes the node, all descendant nodes, and all tasks in the subtree
+    from this file. Deleted tasks are scrubbed from the ``depends_on``
+    lists of remaining tasks. The root node cannot be deleted.
+
+    Directories and referenced child files are left on disk: removing a
+    reference node leaves the child file behind as a standalone root.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+
+    node = flan_file.nodes[node_id]
+    if node.kind == NodeKind.ROOT:
+        raise OperationError("Cannot delete the root node")
+
+    subtree_node_ids = _subtree_node_ids(flan_file, node_id)
+    subtree_task_ids = _subtree_task_ids(flan_file, node_id)
+
+    for nid in subtree_node_ids:
+        del flan_file.nodes[nid]
+    for tid in subtree_task_ids:
+        del flan_file.tasks[tid]
+
+    # Scrub deleted tasks from remaining depends_on lists
+    for task in flan_file.tasks.values():
+        task.depends_on = [
+            dep_id for dep_id in task.depends_on if dep_id not in subtree_task_ids
+        ]
+
+    _validate_after(flan_file)
+
+
+def rename_node(flan_file: FlanFile, node_id: str, label: str) -> Node:
+    """Rename a node's label. Returns the updated node.
+
+    Note: for reference nodes the displayed label comes from the child
+    file's root, so renaming a reference means renaming the child file's
+    root node (write-through), not this entry.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+    if not label:
+        raise OperationError("Label must not be empty")
+
+    node = flan_file.nodes[node_id]
+    node.label = label
+    _validate_after(flan_file)
+    return node
+
+
+def set_dependencies(
+    flan_file: FlanFile,
+    task_id: str,
+    dep_ids: list[str],
+) -> Task:
+    """Set a task's dependencies to ``dep_ids`` (same-file tasks only).
+
+    Raises:
+        OperationError: if the task or any dependency ID is unknown, or a
+            task depends on itself.
+        ValidationError: if the new edges would create a dependency cycle.
+
+    Returns the updated task.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    for dep_id in dep_ids:
+        if dep_id == task_id:
+            raise OperationError("A task cannot depend on itself")
+        if dep_id not in flan_file.tasks:
+            raise OperationError(
+                f"Unknown task {dep_id} — dependencies must be same-file tasks"
+            )
+
+    task = flan_file.tasks[task_id]
+    previous = task.depends_on
+    task.depends_on = list(dep_ids)
+    try:
+        _validate_after(flan_file)
+    except ValidationError:
+        task.depends_on = previous  # roll back on refusal
+        raise
+    return task
 
 
 # ---------------------------------------------------------------------------
