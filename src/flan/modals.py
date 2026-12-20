@@ -6,6 +6,7 @@ Provides the input dialogs used by the TUI editing actions:
 - ConfirmModal: yes/no confirmation for destructive actions.
 - MessageModal: scrollable message display (e.g. boundary conflict lists).
 - DependencyPickerModal: fuzzy picker over same-file task labels.
+- HelpModal: scrollable keybinding reference with descriptions.
 """
 
 from __future__ import annotations
@@ -377,4 +378,110 @@ DependencyPickerModal { align: center middle; }
         self.dismiss(sorted(self._selected))
 
     def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+# Help text: organized into categories with clear descriptions.
+# Each entry is (key, description). Categories are separated by headers.
+HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "Navigation",
+        [
+            ("j / ↓", "Move cursor down"),
+            ("k / ↑", "Move cursor up"),
+            ("h / ←", "Collapse folder, or move to parent if collapsed"),
+            ("l / →", "Expand folder, or move to first child if expanded"),
+            ("Enter", "Select item / toggle folder expansion"),
+        ],
+    ),
+    (
+        "Tasks",
+        [
+            ("a", "Add a new task to the selected folder"),
+            ("e", "Edit the selected task or folder"),
+            ("d", "Delete the selected task or folder"),
+            ("c", "Cycle task status: new → implemented → complete"),
+            ("D", "Edit task dependencies (same file only)"),
+        ],
+    ),
+    (
+        "Folders",
+        [
+            ("f", "Add a virtual folder (grouping only, no directory)"),
+            ("F", "Add a real folder linked to a filesystem directory"),
+            ("t", "Attach a directory to a virtual folder"),
+        ],
+    ),
+    (
+        "File operations",
+        [
+            ("s", "Split: move an inline folder into its own flan.toml file"),
+            ("m", "Merge back: move a reference folder's tasks into the parent file"),
+        ],
+    ),
+    (
+        "Cut & paste",
+        [
+            ("x", "Cut the selected item (mark for moving)"),
+            ("p", "Paste the cut item into the selected folder"),
+            ("Escape", "Cancel a pending cut"),
+        ],
+    ),
+    (
+        "View",
+        [
+            ("H", "Cycle completed task visibility: last 5 → hidden → all"),
+            ("y", "Copy the selected item's full ID to the clipboard"),
+        ],
+    ),
+    (
+        "General",
+        [
+            ("?", "Show this help"),
+            ("q", "Quit"),
+        ],
+    ),
+]
+
+
+class HelpModal(ModalScreen[None]):
+    """Scrollable keybinding reference with descriptions.
+
+    Enter, Escape, or ? closes.
+    """
+
+    CSS = DIALOG_CSS + """
+HelpModal { align: center middle; }
+#body {
+    height: auto;
+    max-height: 40;
+    margin-bottom: 1;
+}
+.help-section {
+    text-style: bold;
+    color: $accent;
+    margin-top: 1;
+}
+"""
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("enter", "close", "Close"),
+        Binding("question_mark", "close", "Close"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("Flan Keybindings", id="title")
+            with VerticalScroll(id="body"):
+                for section_title, entries in HELP_SECTIONS:
+                    yield Label(section_title, classes="help-section")
+                    for key, description in entries:
+                        yield Static(
+                            f"  [bold $primary]{key}[/bold $primary]  {description}",
+                            markup=True,
+                        )
+            yield Label("Press Enter, Escape, or ? to close")
+
+    def action_close(self) -> None:
         self.dismiss(None)
