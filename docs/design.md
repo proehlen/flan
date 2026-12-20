@@ -1,0 +1,193 @@
+# Flan — Design
+
+A living decision log and spec for **Flan**, a TUI task and project management
+tool. Python + [Textual](https://textual.textualize.io/) for the UI; `uv` and a
+nix devshell for dependencies.
+
+Decisions recorded here were agreed in design discussion; update this document
+when a decision changes.
+
+## Non-goals
+
+- **Hand-editing flan files is unsupported.** Files are machine-written only.
+  They remain human-readable for debugging and grepping, but that is not a
+  supported interface.
+
+## Core model
+
+### Tasks
+
+- Short label (required)
+- Optional long description
+- Optional target date
+- Optional dependencies on other tasks (intra-file only — see *Invariants*)
+
+### Nodes (folders)
+
+Tasks are grouped in a hierarchy of nodes. Users can add folders and group
+tasks in any manner they like.
+
+| Node kind          | Filesystem path                              | Content lives in                        |
+| ------------------ | -------------------------------------------- | --------------------------------------- |
+| Root               | implicit — the directory containing the file | this file                               |
+| Virtual folder     | none                                         | this file                               |
+| Real folder (inline) | yes                                        | this file                               |
+| Reference          | yes                                          | child flan file at `<path>/flan.toml`   |
+
+- Exactly one root per file; every other node has a parent.
+- Virtual folders are pure grouping. They have no filesystem path and never
+  match the current directory.
+- A real folder's storage is determined by whether a flan file exists in its
+  directory: until one does, its tasks are stored inline in the governing
+  (parent) file; once one exists, the node is a reference and its content lives
+  in the child file.
+
+### Task IDs
+
+- UUIDs, stored in full (32 hex chars). `uuid7` preferred (time-ordered, so
+  tasks sort by creation time); `uuid4` acceptable.
+- Displayed shortened, git-style: first **8 hex chars**, auto-lengthened when
+  ambiguous within the current view.
+- **IDs are infrastructure, not interface.** Users never type them. Dependency
+  editing is a fuzzy picker over task *labels*. Short IDs appear in the task
+  detail panel, in error/conflict messages, and via a copy-full-ID affordance.
+- IDs are immutable. Renaming a label never changes an ID; identity is
+  independent of label and content.
+- Rationale over alternatives: sequential IDs collide on merge-back and on git
+  merges of flan files; label-derived slugs break on rename; content hashes
+  change when the task changes.
+
+## File format
+
+- **TOML**, file named `flan.toml` (working choice; final extension can be
+  revisited).
+- **Flat, ID-based encoding — not nested tables.** Moving a subtree between
+  files must be a pure data operation, and dependencies reference IDs, not
+  positions. Illustrative sketch:
+
+```toml
+[[node]]
+id = "0194e1a2-6b3c-7def-8a01-23456789abcd"  # root: implicit path = containing directory
+kind = "root"
+label = "my-project"
+
+[[node]]
+id = "0194e1a2-6b3d-7def-8a01-23456789abce"
+parent = "0194e1a2-6b3c-7def-8a01-23456789abcd"
+kind = "virtual"
+label = "Someday"
+
+[[node]]
+id = "0194e1a2-6b3e-7def-8a01-23456789abcf"
+parent = "0194e1a2-6b3c-7def-8a01-23456789abcd"
+kind = "real"
+label = "Website"
+path = "website"        # relative to this file's directory
+source = "inline"       # or "file" once website/flan.toml exists
+
+[[task]]
+id = "0194e1a2-6b3f-7def-8a01-23456789abd0"
+node = "0194e1a2-6b3e-7def-8a01-23456789abcf"
+label = "Draft landing page"
+description = "First pass at the copy"
+target_date = 2025-06-01
+depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
+```
+
+- Reference nodes store only the path; the label always comes from the child
+  file's root (falling back to the path when the child is missing). Single
+  source of truth, no dual maintenance.
+- Paths are stored relative to the containing file's directory (portability);
+  flan recomputes them on any move or split.
+
+## File discovery and the governing rule
+
+- Launching `flan` with no arguments in a directory walks up to the nearest
+  flan file and opens it.
+- **Governing rule:** every directory is governed by exactly one flan file —
+  the nearest one at or above it. A flan file governs its own directory tree
+  *minus* any subdirectories that have their own flan file. Same mental model
+  as nested git repos.
+- Current-folder matching: focus the deepest node whose path is a prefix of the
+  cwd; if none matches, focus the file's root. Only root and real-folder nodes
+  can match — virtual folders have no path.
+- A flan file not referenced by any parent is a standalone root. (Future:
+  offer to link it into the parent tree.)
+
+## Resolution: static, with conflict detection
+
+- The file records explicitly whether a real node's content is `inline` or in a
+  child `file` (the `source` field). The runtime does **not** simply check for
+  a child file's existence on each load.
+- Rationale: dynamic resolution would silently flip a node to read-through if a
+  flan file appeared in its directory externally, making inline tasks appear to
+  vanish.
+- Load-time conflict detection:
+  - inline content *and* a child flan file present → conflict state; warn and
+    offer adopt/merge/remove options;
+  - reference whose child file is missing → "missing" state; offer relink or
+    remove;
+  - reference cycles (a file referencing its own ancestor) → detect at load,
+    error.
+
+## Operations
+
+- **Add virtual folder** — no path.
+- **Add real folder** — pick a directory: a reference node if a flan file
+  exists there (adopted, read-through), otherwise an inline node.
+- **Attach directory to a virtual folder** — virtual → real (inline). Subject
+  to the placement rules below.
+- **Split** (inline → reference) — create `<path>/flan.toml`, move the subtree
+  into it with IDs preserved (the node becomes the child file's root), and
+  replace the inline content in the parent with a reference.
+- **Merge back** (reference → inline) — reverse of split; deletes the child
+  file.
+- **Move tasks/nodes within a file** — free.
+- Any operation that moves tasks across a file boundary (split, merge-back,
+  dragging a task into a reference subtree) goes through unified boundary
+  validation (see *Invariants*).
+
+### Placement rules for conversion directories
+
+When attaching a directory to a virtual folder (or splitting), the directory
+must:
+
+- lie inside the region governed by the current file (not inside a directory
+  that has its own flan file — otherwise two files claim overlapping trees);
+- not already be represented by another node;
+- not already contain a flan file (that is the adopt case, not conversion).
+
+Default suggestion: `./<slugified-label>`, created if missing.
+
+## Invariants and validation
+
+- **Every dependency edge is intra-file.** Any operation that would move tasks
+  across a file boundary and strand a dependency edge is **refused**, with a
+  list of the conflicting tasks so the user can fix them first. Applies
+  uniformly to split, merge-back, and individual task moves across reference
+  boundaries.
+- Merge-back additionally validates task-ID collisions (effectively impossible
+  with UUIDs, but checked).
+- On load: within-file ID uniqueness, valid parent references, no cycles in the
+  node tree, no reference cycles across files.
+
+## UI principles
+
+- **Read-through views:** browsing a parent file shows reference subtrees
+  loaded from their child files; edits write through to the child file.
+- **File boundaries are visible:** reference subtrees carry a marker, and the
+  dependency picker only ever offers tasks from the same file.
+- The tree view stays clean of IDs; short IDs live in the detail panel and in
+  messages.
+
+## Open questions / future work
+
+- Final file extension (`flan.toml` is the working choice).
+- Cross-file dependencies: forbidden in v1; a possible future relaxation —
+  UUIDs make this feasible without an ID-scheme change.
+- Explicit merge of two existing trees (refused in v1; converting onto a
+  directory that already has a flan file is refused).
+- Linking standalone flan files into a parent tree.
+- External deletion of a child flan file is unrecoverable data loss (the tasks
+  only existed there). Flan warns when it performs deletions itself and
+  surfaces a "missing" state when found externally.
