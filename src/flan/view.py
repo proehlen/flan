@@ -27,6 +27,8 @@ FLAN_FILENAME = "flan.toml"
 BOUNDARY_MARKER = "📄"  # root of a reference subtree (file boundary)
 CONFLICT_MARKER = "⚠ conflict"  # inline content + child file present
 MISSING_MARKER = "⚠ missing"  # reference whose child file is missing
+IMPLEMENTED_MARKER = "⚒"  # task implemented; short commit hash follows
+COMPLETE_MARKER = "✓"  # task complete (human-confirmed)
 
 
 @dataclass
