@@ -1016,3 +1016,135 @@ async def test_session_state_not_loaded_on_subsequent_bootstraps(
         await _settle(pilot)
         # _session_loaded is still True; no disk re-read happened.
         assert app._session_loaded is True
+
+
+# ---------------------------------------------------------------------------
+# Mouse click behavior: single-click selects, double-click toggles
+# ---------------------------------------------------------------------------
+#
+# These tests use pilot.click() to exercise the full event pipeline
+# (MouseDown → MouseUp → Click → _on_click dispatch). Testing _on_click
+# directly with synthetic events would not catch dispatch-level bugs such
+# as the base Tree._on_click also being invoked (Textual calls _on_click
+# on every class in the MRO unless prevent_default() is called).
+#
+# X offsets for a depth-1 folder node (guide_depth=4):
+#   x=0..3  → indentation guide ("├── ")
+#   x=4..5  → toggle icon ("▶ " / "▼ ")
+#   x=6+    → label text
+ICON_X = 4
+LABEL_X = 10
+
+
+async def test_single_click_on_label_does_not_toggle_folder(tmp_path: Path) -> None:
+    """Single-clicking a folder label selects it but does not expand/collapse."""
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+
+        folder_node.collapse()
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        await pilot.click(FlanTree, offset=(LABEL_X, folder_node.line))
+        await _settle(pilot)
+
+        assert not folder_node.is_expanded
+        assert tree.cursor_node is folder_node
+
+
+async def test_double_click_on_label_toggles_folder(tmp_path: Path) -> None:
+    """Double-clicking a folder label toggles expand/collapse."""
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+
+        folder_node.collapse()
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        await pilot.click(FlanTree, offset=(LABEL_X, folder_node.line), times=2)
+        await _settle(pilot)
+        assert folder_node.is_expanded
+
+        await pilot.click(FlanTree, offset=(LABEL_X, folder_node.line), times=2)
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+
+async def test_single_click_on_toggle_icon_toggles_folder(tmp_path: Path) -> None:
+    """Single-clicking the ▶/▼ icon toggles expand/collapse immediately.
+
+    Regression test: without event.prevent_default() in FlanTree._on_click,
+    the base Tree._on_click is also dispatched (Textual calls _on_click on
+    every class in the MRO) and toggles a second time, canceling out the
+    first toggle.
+    """
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+
+        folder_node.collapse()
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        await pilot.click(FlanTree, offset=(ICON_X, folder_node.line))
+        await _settle(pilot)
+        assert folder_node.is_expanded
+
+        await pilot.click(FlanTree, offset=(ICON_X, folder_node.line))
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+
+async def test_single_click_on_task_label_selects_without_side_effects(tmp_path: Path) -> None:
+    """Single-clicking a task label selects it (tasks can't expand anyway)."""
+    root = _root("root")
+    task = _task("Task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        task_node = _find_node(tree, lambda v: v.is_task)
+
+        await pilot.click(FlanTree, offset=(LABEL_X, task_node.line))
+        await _settle(pilot)
+
+        assert tree.cursor_node is task_node
+        assert "Task" in _detail_text(app)
+
+
+async def test_auto_expand_is_disabled(tmp_path: Path) -> None:
+    """FlanTree sets auto_expand=False so selection alone never toggles."""
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        assert tree.auto_expand is False

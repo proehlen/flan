@@ -43,6 +43,11 @@ Tree navigation (vim-style, also arrow keys):
 - h / left: collapse folder, or move to parent if already collapsed
 - l / right: expand folder, or move to first child if already expanded
 
+Mouse behavior:
+- Single-click on a label: select only (no expand/collapse)
+- Double-click on a label: toggle expand/collapse
+- Single-click on the ▶/▼ icon: toggle expand/collapse
+
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
 recording a commit hash); changing status (including to complete) is
@@ -57,6 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -177,7 +183,14 @@ class FlanTree(Tree[ViewNode]):
 
     The h/l keys also solve the ergonomic problem of reaching for Enter to
     toggle folders — expansion is controlled from the home row.
+
+    Mouse behavior: single-click on a label only selects (no expand/collapse).
+    Double-click on a label toggles expand/collapse. Single-click on the
+    expand/collapse icon (▶/▼) toggles immediately.
     """
+
+    # Prevent single-click on a label from toggling expansion.
+    auto_expand = False
 
     BINDINGS = [
         Binding("j", "cursor_down", "Down", show=False),
@@ -187,6 +200,41 @@ class FlanTree(Tree[ViewNode]):
         Binding("left", "collapse_or_parent", "Collapse/Parent", show=False),
         Binding("right", "expand_or_child", "Expand/Child", show=False),
     ]
+
+    async def _on_click(self, event: events.Click) -> None:
+        """Handle mouse clicks: double-click toggles, icon click toggles.
+
+        Single-click on a label only moves the cursor and selects (no
+        expand/collapse). Double-click on a label toggles expansion.
+        Single-click on the expand/collapse icon (▶/▼) toggles immediately.
+
+        Calls ``event.prevent_default()`` so the base ``Tree._on_click``
+        handler is not also invoked — Textual dispatches ``_on_click`` to
+        every class in the MRO, and the base handler would toggle a second
+        time on icon clicks (canceling out our toggle).
+        """
+        async with self.lock:
+            meta = event.style.meta
+            if "line" not in meta:
+                return
+            cursor_line = meta["line"]
+            node = self.get_node_at_line(cursor_line)
+            if node is None:
+                return
+
+            if meta.get("toggle", False):
+                # Click on the ▶/▼ icon — toggle immediately.
+                self._toggle_node(node)
+            elif event.chain >= 2:
+                # Double-click on the label — toggle expansion.
+                self.cursor_line = cursor_line
+                self._toggle_node(node)
+            else:
+                # Single click on the label — select only, no toggle.
+                self.cursor_line = cursor_line
+                await self.run_action("select_cursor")
+
+        event.prevent_default()
 
     def action_collapse_or_parent(self) -> None:
         """Collapse the current node, or move to parent if already collapsed."""
