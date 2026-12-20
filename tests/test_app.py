@@ -1,13 +1,276 @@
-"""Smoke tests for the Flan application shell."""
+"""Headless tests for the Flan tree UI (M3) using Textual's run_test."""
 
-from textual.widgets import Label
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Callable
+
+import pytest
+from rich.text import Text
+from textual.widgets import Static, Tree
+from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp
+from flan.model import FlanFile, Node, NodeKind, Source, Task, save
+from flan.view import BOUNDARY_MARKER, CONFLICT_MARKER, MISSING_MARKER, ViewNode
 
 
-async def test_app_renders_placeholder() -> None:
-    app = FlanApp()
-    async with app.run_test() as pilot:
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _write_flan(path: Path, nodes: list[Node], tasks: list[Task] | None = None) -> FlanFile:
+    """Write a flan file with the given nodes and tasks and return it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ff = FlanFile(path=path)
+    for node in nodes:
+        ff.nodes[node.id] = node
+    for task in tasks or []:
+        ff.tasks[task.id] = task
+    save(ff)
+    return ff
+
+
+def _root(label: str = "root") -> Node:
+    return Node(id=str(uuid.uuid4()), kind=NodeKind.ROOT, label=label)
+
+
+def _virtual(label: str, parent_id: str) -> Node:
+    return Node(id=str(uuid.uuid4()), kind=NodeKind.VIRTUAL, label=label, parent=parent_id)
+
+
+def _real(label: str, parent_id: str, path: str, source: Source = Source.INLINE) -> Node:
+    return Node(
+        id=str(uuid.uuid4()),
+        kind=NodeKind.REAL,
+        label=label,
+        parent=parent_id,
+        path=path,
+        source=source,
+    )
+
+
+def _reference(label: str, parent_id: str, path: str) -> Node:
+    return Node(
+        id=str(uuid.uuid4()),
+        kind=NodeKind.REFERENCE,
+        label=label,
+        parent=parent_id,
+        path=path,
+    )
+
+
+def _task(label: str, node_id: str, **kwargs) -> Task:
+    return Task(id=str(uuid.uuid4()), node=node_id, label=label, **kwargs)
+
+
+def _walk(node: TreeNode[ViewNode]):
+    yield node
+    for child in node.children:
+        yield from _walk(child)
+
+
+def _plain(label) -> str:
+    return label.plain if isinstance(label, Text) else str(label)
+
+
+def _tree_labels(tree: Tree) -> list[str]:
+    return [_plain(node.label) for node in _walk(tree.root)]
+
+
+def _find_node(tree: Tree, predicate: Callable[[ViewNode], bool]) -> TreeNode[ViewNode]:
+    return next(node for node in _walk(tree.root) if node.data and predicate(node.data))
+
+
+def _detail_text(app: FlanApp) -> str:
+    content = app.query_one("#detail", Static).content
+    return content.plain if isinstance(content, Text) else str(content)
+
+
+async def _settle(pilot) -> None:
+    """Let deferred callbacks (call_after_refresh) and messages process."""
+    for _ in range(3):
         await pilot.pause()
-        label = app.query_one(Label)
-        assert label is not None
+
+
+# ---------------------------------------------------------------------------
+# Tree rendering
+# ---------------------------------------------------------------------------
+
+
+async def test_tree_renders_hierarchy_with_task_labels(tmp_path: Path) -> None:
+    root = _root("my-project")
+    someday = _virtual("Someday", root.id)
+    root_task = _task("Root task", root.id)
+    someday_task = _task("Someday task", someday.id)
+    _write_flan(tmp_path / "flan.toml", [root, someday], [root_task, someday_task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert "my-project" in labels
+        assert "Someday" in labels
+        assert "Root task" in labels
+        assert "Someday task" in labels
+
+
+async def test_view_focuses_node_matched_by_discovery(tmp_path: Path) -> None:
+    root = _root("my-project")
+    website = _real("Website", root.id, "website")
+    other = _virtual("Other", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, website, other])
+    (tmp_path / "website").mkdir()
+
+    # cwd inside the real folder's path -> that node is matched and focused.
+    app = FlanApp(start=tmp_path / "website")
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == website.id
+        assert "Website" in _detail_text(app)
+
+
+async def test_view_focuses_root_when_cwd_matches_no_node(tmp_path: Path) -> None:
+    root = _root("my-project")
+    website = _real("Website", root.id, "website")
+    _write_flan(tmp_path / "flan.toml", [root, website])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is tree.root
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == root.id
+
+
+# ---------------------------------------------------------------------------
+# Reference subtrees and node states
+# ---------------------------------------------------------------------------
+
+
+async def test_reference_subtree_renders_read_through_with_boundary_marker(
+    tmp_path: Path,
+) -> None:
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    child_root = _root("Child Root")
+    child_task = _task("Child task", child_root.id)
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root], [child_task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        # Label comes from the child file's root, with a boundary marker.
+        boundary_labels = [l for l in labels if BOUNDARY_MARKER in l]
+        assert len(boundary_labels) == 1
+        assert "Child Root" in boundary_labels[0]
+        assert "Child task" in labels
+
+        ref_node = _find_node(tree, lambda v: v.boundary)
+        assert ref_node.data is not None
+        assert ref_node.data.label == "Child Root"
+
+
+async def test_missing_reference_renders_state_visibly(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("gone", root.id, "nonexistent")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert any(MISSING_MARKER in l for l in labels)
+
+
+async def test_conflict_node_renders_state_visibly(tmp_path: Path) -> None:
+    root = _root("parent")
+    real = _real("Website", root.id, "website")
+    inline_task = _task("Inline task", real.id)
+    _write_flan(tmp_path / "flan.toml", [root, real], [inline_task])
+    # Child flan file appears externally -> conflict with inline content.
+    _write_flan(tmp_path / "website" / "flan.toml", [_root("website")])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert any(CONFLICT_MARKER in l for l in labels)
+        # Inline content is still rendered.
+        assert "Inline task" in labels
+
+
+# ---------------------------------------------------------------------------
+# Detail panel
+# ---------------------------------------------------------------------------
+
+
+async def test_task_detail_panel_shows_description_date_deps_and_short_id(
+    tmp_path: Path,
+) -> None:
+    root = _root("parent")
+    dep = _task("Dependency task", root.id)
+    task = _task(
+        "Main task",
+        root.id,
+        description="First pass at the copy",
+        target_date=date(2025, 6, 1),
+        depends_on=[dep.id],
+    )
+    _write_flan(tmp_path / "flan.toml", [root], [dep, task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        task_node = _find_node(tree, lambda v: v.is_task and v.label == "Main task")
+        tree.select_node(task_node)
+        await _settle(pilot)
+
+        detail = _detail_text(app)
+        assert "Main task" in detail
+        assert task.id[:8] in detail  # short ID
+        assert "First pass at the copy" in detail  # description
+        assert "2025-06-01" in detail  # target date
+        assert "Dependency task" in detail  # dependency label
+        assert dep.id[:8] in detail  # dependency short ID
+
+
+async def test_detail_panel_follows_cursor_highlight(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Highlighted task", root.id, description="Shown on highlight")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        task_node = _find_node(tree, lambda v: v.is_task)
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        assert "Shown on highlight" in _detail_text(app)
+
+
+# ---------------------------------------------------------------------------
+# Error handling
+# ---------------------------------------------------------------------------
+
+
+async def test_no_flan_file_shows_error_message(tmp_path: Path) -> None:
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        assert "No flan.toml found" in _detail_text(app)
