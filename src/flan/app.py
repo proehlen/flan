@@ -12,7 +12,8 @@ and editing there writes to the child file. Operations that would
 strand dependency edges across a file boundary are refused with the
 conflict list shown.
 
-Key bindings (also shown in the footer):
+Key bindings (press ? in the TUI for a full help dialog):
+- q: quit              ?: help
 - a: add task          f: add virtual folder   F: add real folder
 - e: edit/rename       d: delete               D: edit dependencies
 - s: split (inline → reference)                m: merge back (reference → inline)
@@ -78,6 +79,7 @@ from flan.model import (
 from flan.modals import (
     ConfirmModal,
     DependencyPickerModal,
+    HelpModal,
     MessageModal,
     TaskFormModal,
     TaskFormResult,
@@ -223,21 +225,22 @@ class FlanApp(App):
 
     BINDINGS = [
         Binding("q", "quit", "Quit"),
-        Binding("a", "add_task", "Add task"),
-        Binding("f", "add_virtual", "Add folder"),
-        Binding("F", "add_real", "Add real folder"),
-        Binding("e", "edit", "Edit"),
-        Binding("d", "delete", "Delete"),
-        Binding("D", "dependencies", "Deps"),
-        Binding("s", "split", "Split"),
-        Binding("m", "merge_back", "Merge back"),
-        Binding("t", "attach", "Attach dir"),
-        Binding("c", "cycle_status", "Status"),
-        Binding("y", "copy_id", "Copy ID"),
-        Binding("x", "cut", "Cut"),
-        Binding("p", "paste", "Paste"),
+        Binding("question_mark", "help", "Help"),
+        Binding("a", "add_task", "Add task", show=False),
+        Binding("f", "add_virtual", "Add folder", show=False),
+        Binding("F", "add_real", "Add real folder", show=False),
+        Binding("e", "edit", "Edit", show=False),
+        Binding("d", "delete", "Delete", show=False),
+        Binding("D", "dependencies", "Deps", show=False),
+        Binding("s", "split", "Split", show=False),
+        Binding("m", "merge_back", "Merge back", show=False),
+        Binding("t", "attach", "Attach dir", show=False),
+        Binding("c", "cycle_status", "Status", show=False),
+        Binding("y", "copy_id", "Copy ID", show=False),
+        Binding("x", "cut", "Cut", show=False),
+        Binding("p", "paste", "Paste", show=False),
         Binding("escape", "cancel_cut", "Cancel cut", show=False),
-        Binding("H", "toggle_completed", "Toggle completed"),
+        Binding("H", "toggle_completed", "Toggle completed", show=False),
         Binding("i", "create_file", "Create file", show=False),
     ]
 
@@ -438,6 +441,12 @@ class FlanApp(App):
             f"'{flan_file.root.label}' ({flan_file.root.id[:8]})"
         )
         self._bootstrap()
+
+    def action_help(self) -> None:
+        """Show the keybinding help dialog (key: ?)."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        self.push_screen(HelpModal())
 
     # ------------------------------------------------------------------
     # Tree rendering (unchanged from M3)
