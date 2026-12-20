@@ -10,7 +10,7 @@ from rich.text import Text
 from textual.widgets import Static, Tree
 from textual.widgets._tree import TreeNode
 
-from flan.app import FlanApp
+from flan.app import FlanApp, FlanTree
 from flan.model import FlanFile, Node, NodeKind, Source, Task, TaskStatus, load, save
 from flan.view import (
     BOUNDARY_MARKER,
@@ -419,3 +419,230 @@ async def test_copy_id_key_without_selection_does_not_crash(tmp_path: Path) -> N
         await pilot.press("y")
         await _settle(pilot)
         assert app.clipboard == ""
+
+
+# ---------------------------------------------------------------------------
+# Vim-style tree navigation (h/j/k/l + arrow keys)
+# ---------------------------------------------------------------------------
+
+
+async def test_vim_j_moves_cursor_down(tmp_path: Path) -> None:
+    root = _root("root")
+    child1 = _virtual("Child1", root.id)
+    child2 = _virtual("Child2", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, child1, child2])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        # Start at root
+        tree.move_cursor(tree.root)
+        await _settle(pilot)
+        assert tree.cursor_node is tree.root
+
+        # j should move down to first child
+        await pilot.press("j")
+        await _settle(pilot)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.label == "Child1"
+
+
+async def test_vim_k_moves_cursor_up(tmp_path: Path) -> None:
+    root = _root("root")
+    child1 = _virtual("Child1", root.id)
+    child2 = _virtual("Child2", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, child1, child2])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        # Move to second child
+        child2_node = _find_node(tree, lambda v: v.label == "Child2")
+        tree.move_cursor(child2_node)
+        await _settle(pilot)
+
+        # k should move up to first child
+        await pilot.press("k")
+        await _settle(pilot)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.label == "Child1"
+
+
+async def test_vim_h_collapses_expanded_folder(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        # Expand the folder first
+        folder_node.expand()
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+        assert folder_node.is_expanded
+
+        # h should collapse it
+        await pilot.press("h")
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+        # Cursor stays on the folder
+        assert tree.cursor_node is folder_node
+
+
+async def test_vim_h_moves_to_parent_when_collapsed(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        # Ensure folder is collapsed
+        folder_node.collapse()
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        # h should move to parent (root)
+        await pilot.press("h")
+        await _settle(pilot)
+        assert tree.cursor_node is tree.root
+
+
+async def test_vim_h_moves_to_parent_from_leaf_task(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        folder_node.expand()
+        await _settle(pilot)
+        task_node = _find_node(tree, lambda v: v.is_task)
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        # h on a leaf task should move to parent folder
+        await pilot.press("h")
+        await _settle(pilot)
+        assert tree.cursor_node is folder_node
+
+
+async def test_vim_l_expands_collapsed_folder(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        folder_node.collapse()
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        # l should expand it
+        await pilot.press("l")
+        await _settle(pilot)
+        assert folder_node.is_expanded
+        # Cursor stays on the folder
+        assert tree.cursor_node is folder_node
+
+
+async def test_vim_l_moves_to_first_child_when_expanded(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        folder_node.expand()
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+        assert folder_node.is_expanded
+
+        # l should move to first child
+        await pilot.press("l")
+        await _settle(pilot)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.is_task
+        assert tree.cursor_node.data.label == "Task"
+
+
+async def test_left_arrow_collapses_or_moves_to_parent(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        folder_node.expand()
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+        assert folder_node.is_expanded
+
+        # left arrow should collapse (same as h)
+        await pilot.press("left")
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        # left arrow again should move to parent
+        await pilot.press("left")
+        await _settle(pilot)
+        assert tree.cursor_node is tree.root
+
+
+async def test_right_arrow_expands_or_moves_to_child(tmp_path: Path) -> None:
+    root = _root("root")
+    folder = _virtual("Folder", root.id)
+    task = _task("Task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Folder")
+        folder_node.collapse()
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+        assert not folder_node.is_expanded
+
+        # right arrow should expand (same as l)
+        await pilot.press("right")
+        await _settle(pilot)
+        assert folder_node.is_expanded
+
+        # right arrow again should move to first child
+        await pilot.press("right")
+        await _settle(pilot)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.is_task
