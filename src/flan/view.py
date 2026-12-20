@@ -85,7 +85,8 @@ def build_view(
     the reference node's label comes from the child file's root, falling
     back to the path when the child is missing.
 
-    Completed tasks sort last within each folder, ordered by
+    Within each folder, implemented tasks sort first, then new tasks,
+    then completed tasks last. Completed tasks are ordered by
     ``status_changed_at`` descending (most recently completed first).
     Tasks without a timestamp sort to the bottom. By default only the
     first ``COMPLETED_TASK_LIMIT`` completed tasks are shown per folder,
@@ -179,11 +180,12 @@ def _add_children(
 ) -> None:
     """Append child folders (then tasks) of ``node`` to ``view``.
 
-    Tasks are sorted with completed tasks last. Completed tasks are sorted
-    by ``status_changed_at`` descending (most recently completed first);
-    tasks without a timestamp sort to the bottom. Completed tasks are
-    limited to ``COMPLETED_TASK_LIMIT`` per folder unless
-    ``show_all_completed`` is True or the folder's ID is in
+    Tasks are sorted with implemented tasks first, then new tasks, then
+    completed tasks last. Within each group, file order is preserved.
+    Completed tasks are sorted by ``status_changed_at`` descending (most
+    recently completed first); tasks without a timestamp sort to the
+    bottom. Completed tasks are limited to ``COMPLETED_TASK_LIMIT`` per
+    folder unless ``show_all_completed`` is True or the folder's ID is in
     ``expanded_completed``. When ``hide_completed`` is True, completed
     tasks are omitted entirely. A "show more" pseudo-node is appended
     when completed tasks are truncated.
@@ -204,7 +206,8 @@ def _add_children(
         view.children.append(child_view)
 
     tasks = flan_file.tasks_in(node.id)
-    active_tasks = [t for t in tasks if t.status != TaskStatus.COMPLETE]
+    implemented_tasks = [t for t in tasks if t.status == TaskStatus.IMPLEMENTED]
+    new_tasks = [t for t in tasks if t.status == TaskStatus.NEW]
     completed_tasks = [t for t in tasks if t.status == TaskStatus.COMPLETE]
 
     # Sort completed tasks by status_changed_at descending (most recent first).
@@ -214,8 +217,14 @@ def _add_children(
         reverse=True,
     )
 
-    # Active tasks first (preserving file order).
-    for task in active_tasks:
+    # Implemented tasks first (preserving file order).
+    for task in implemented_tasks:
+        task_view = _build_task(task, flan_file)
+        task_view.parent = view
+        view.children.append(task_view)
+
+    # Then new tasks (preserving file order).
+    for task in new_tasks:
         task_view = _build_task(task, flan_file)
         task_view.parent = view
         view.children.append(task_view)

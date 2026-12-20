@@ -654,7 +654,7 @@ async def test_right_arrow_expands_or_moves_to_child(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_completed_tasks_sort_last_in_tree(tmp_path: Path) -> None:
+async def test_implemented_first_completed_last_in_tree(tmp_path: Path) -> None:
     root = _root("parent")
     task_new = _task("New task", root.id, status=TaskStatus.NEW)
     task_done = _task("Done task", root.id, status=TaskStatus.COMPLETE)
@@ -670,7 +670,8 @@ async def test_completed_tasks_sort_last_in_tree(tmp_path: Path) -> None:
         idx_new = next(i for i, l in enumerate(labels) if l.startswith("New task"))
         idx_impl = next(i for i, l in enumerate(labels) if l.startswith("Implemented"))
         idx_done = next(i for i, l in enumerate(labels) if l.startswith("Done task"))
-        # Active tasks come before completed tasks.
+        # Implemented first, then new, then completed.
+        assert idx_impl < idx_new
         assert idx_new < idx_done
         assert idx_impl < idx_done
 

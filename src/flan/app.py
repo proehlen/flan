@@ -27,9 +27,10 @@ Cut/paste moves tasks and folders within or across files. Cross-file moves
 go through boundary validation (dependency edges) and path recomputation
 (real/reference nodes must stay within the target file's governed region).
 
-Completed tasks sort last within each folder, ordered by status change time
-(most recently completed first). By default only the first 5 completed tasks
-are shown per folder; a "show more" node appears when more are hidden.
+Within each folder, implemented tasks appear first, then new tasks, then
+completed tasks last. Completed tasks are ordered by status change time
+(most recently completed first). By default only the first 5 completed
+tasks are shown per folder; a "show more" node appears when more are hidden.
 Press Enter on that node to expand all completed tasks in that folder, or
 use H to cycle visibility globally.
 
