@@ -374,3 +374,48 @@ async def test_cycle_status_on_folder_does_nothing(tmp_path: Path) -> None:
         # No crash, no file change
         loaded = load(tmp_path / "flan.toml")
         assert len(loaded.tasks) == 0
+
+
+async def test_copy_id_key_copies_full_task_id_to_clipboard(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Copy me", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        task_node = _find_node(tree, lambda v: v.is_task)
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        await pilot.press("y")
+        await _settle(pilot)
+        assert app.clipboard == task.id
+
+
+async def test_copy_id_key_copies_folder_id(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        folder_node = _find_node(tree, lambda v: not v.is_task and v.label == "Folder")
+        tree.move_cursor(folder_node)
+        await _settle(pilot)
+
+        await pilot.press("y")
+        await _settle(pilot)
+        assert app.clipboard == folder.id
+
+
+async def test_copy_id_key_without_selection_does_not_crash(tmp_path: Path) -> None:
+    app = FlanApp(start=tmp_path)  # no flan file: nothing selected
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("y")
+        await _settle(pilot)
+        assert app.clipboard == ""

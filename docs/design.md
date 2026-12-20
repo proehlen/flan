@@ -62,7 +62,11 @@ tasks in any manner they like.
   ambiguous within the current view.
 - **IDs are infrastructure, not interface.** Users never type them. Dependency
   editing is a fuzzy picker over task *labels*. Short IDs appear in the task
-  detail panel, in error/conflict messages, and via a copy-full-ID affordance.
+  detail panel, in error/conflict messages, and via a copy-full-ID affordance:
+  key `y` in the TUI copies the selected item's full ID to the clipboard
+  (OSC 52). Terminal text selection does not work inside the TUI — the app
+  captures the mouse — so this keybinding is the copy path; the notification
+  shows the short ID as a typeable fallback for terminals without OSC 52.
 - IDs are immutable. Renaming a label never changes an ID; identity is
   independent of label and content.
 - Rationale over alternatives: sequential IDs collide on merge-back and on git
