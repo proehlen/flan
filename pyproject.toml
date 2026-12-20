@@ -1,6 +1,6 @@
 [project]
 name = "flan"
-version = "0.2.1"
+version = "0.3.0"
 description = "TUI task and project management"
 readme = "README.md"
 authors = [

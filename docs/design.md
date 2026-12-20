@@ -237,8 +237,9 @@ boundary checks apply:
 - `--dir <path>` targets a different discovery directory; `--json`
   gives machine-readable output.
 - **There is deliberately no CLI path to `complete`.** That transition is
-  reserved for the human in the TUI (key `c` cycles
-  new → implemented → complete → new). This is a convention enforced by
+  reserved for the human in the TUI — either via key `c` (cycles
+  new → implemented → complete → new) or via the status dropdown in the
+  task edit form (key `e` on a task). This is a convention enforced by
   the CLI's surface, not a security boundary — the CLI cannot distinguish
   human from agent.
 

@@ -22,8 +22,9 @@ Key bindings (also shown in the footer):
 
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
-recording a commit hash); cycling to complete is reserved for the human
-here in the TUI.
+recording a commit hash); changing status (including to complete) is
+reserved for the human here in the TUI — via the ``c`` key to cycle, or
+via the status dropdown in the task edit form (``e``).
 """
 
 from __future__ import annotations
@@ -462,6 +463,8 @@ class FlanApp(App):
                     description=result.description,
                     target_date=result.target_date,
                 )
+                if result.status != TaskStatus.NEW:
+                    task = set_task_status(flan_file, task.id, result.status)
                 verb = "Added"
             else:
                 task = update_task(
@@ -471,6 +474,8 @@ class FlanApp(App):
                     description=result.description,
                     target_date=result.target_date,
                 )
+                if result.status != task.status:
+                    task = set_task_status(flan_file, task_id, result.status)
                 verb = "Updated"
         except (OperationError, ValidationError) as error:
             self._show_error("Save failed", str(error))
@@ -588,6 +593,7 @@ class FlanApp(App):
                     target_date=(
                         task.target_date.isoformat() if task.target_date else ""
                     ),
+                    status=task.status,
                 ),
                 lambda result: self._on_task_form(
                     result, view.flan_file, task.node, task_id=task.id

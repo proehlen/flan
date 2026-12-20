@@ -326,6 +326,67 @@ async def test_edit_task_via_ui(tmp_path: Path) -> None:
         assert updated.target_date is None  # cleared
 
 
+async def test_edit_task_status_via_form(tmp_path: Path) -> None:
+    """The edit form shows the current status and allows changing it."""
+    from textual.widgets import Select
+
+    from flan.model import TaskStatus
+
+    root = _root("my-project")
+    task = _task("My task", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("e")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, TaskFormModal)
+        # Status field is prefilled with the current status.
+        assert screen.query_one("#status", Select).value == TaskStatus.IMPLEMENTED
+
+        # Change status to complete via the Select widget.
+        screen.query_one("#status", Select).value = TaskStatus.COMPLETE
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[task.id].status == TaskStatus.COMPLETE
+        # Commit is preserved when moving to complete.
+        assert saved.tasks[task.id].commit == "abc123"
+
+
+async def test_edit_task_reset_status_to_new_clears_commit(tmp_path: Path) -> None:
+    """Resetting status to 'new' via the edit form clears the commit."""
+    from textual.widgets import Select
+
+    from flan.model import TaskStatus
+
+    root = _root("my-project")
+    task = _task("My task", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("e")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, TaskFormModal)
+        screen.query_one("#status", Select).value = TaskStatus.NEW
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[task.id].status == TaskStatus.NEW
+        assert saved.tasks[task.id].commit is None
+
+
 async def test_rename_folder_via_ui(tmp_path: Path) -> None:
     root = _root("my-project")
     folder = _virtual("Old name", root.id)
