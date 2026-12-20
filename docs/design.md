@@ -164,8 +164,11 @@ status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status 
 - **Add virtual folder** — no path.
 - **Add real folder** — pick a directory via a navigable directory picker
   (mini file explorer: Enter descends, `..` ascends, Ctrl+S selects the
-  current directory, typing a path jumps there). A reference node if a flan
-  file exists there (adopted, read-through), otherwise an inline node.
+  current directory, typing a path jumps there). The directory's name becomes
+  the folder label; rename afterwards with `e` if wanted (for adoptions the
+  displayed label comes from the child file's root regardless). A reference
+  node if a flan file exists there (adopted, read-through), otherwise an
+  inline node.
 - **Attach directory to a virtual folder** — virtual → real (inline), also
   via the directory picker. Subject to the placement rules below.
 - **Split** (inline → reference) — create `<path>/flan.toml`, move the subtree

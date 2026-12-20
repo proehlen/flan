@@ -293,12 +293,11 @@ async def test_add_real_folder_inline_via_ui(tmp_path: Path) -> None:
         await _settle(pilot)
         await pilot.press("F")
         await _settle(pilot)
-        await _fill_prompt(pilot, app, "Website")
-        # Second prompt: directory picker.
+        # Directory picker directly; the directory name becomes the label.
         await _fill_directory_picker(pilot, app, "website")
 
         saved = load(tmp_path / "flan.toml")
-        node = next(n for n in saved.nodes.values() if n.label == "Website")
+        node = next(n for n in saved.nodes.values() if n.label == "website")
         assert node.kind == NodeKind.REAL
         assert node.source == Source.INLINE
         assert node.path == "website"
@@ -315,7 +314,6 @@ async def test_add_real_folder_adopts_existing_file_via_ui(tmp_path: Path) -> No
         await _settle(pilot)
         await pilot.press("F")
         await _settle(pilot)
-        await _fill_prompt(pilot, app, "Existing")
         await _fill_directory_picker(pilot, app, "existing")
 
         saved = load(tmp_path / "flan.toml")

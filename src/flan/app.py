@@ -980,27 +980,16 @@ class FlanApp(App):
         if target is None:
             return
         flan_file, node_id = target
-        self.push_screen(
-            TextPromptModal(f"Add real folder under '{folder.label}'", "Label"),
-            lambda label: self._on_real_label(label, flan_file, node_id, folder),
-        )
-
-    def _on_real_label(
-        self,
-        label: str | None,
-        flan_file: FlanFile,
-        node_id: str,
-        folder: ViewNode,
-    ) -> None:
-        if label is None:
-            return
         # Navigable directory picker starting from the flan file's directory.
+        # The selected directory's name becomes the folder label; rename
+        # afterwards with e if a different label is wanted. (For adoptions
+        # the displayed label comes from the child file's root anyway.)
         self.push_screen(
             DirectoryPickerModal(
-                f"Directory for '{label}'",
+                f"Add real folder under '{folder.label}'",
                 flan_file.path.parent,
             ),
-            lambda raw: self._on_real_dir(raw, flan_file, node_id, label),
+            lambda raw: self._on_real_dir(raw, flan_file, node_id),
         )
 
     def _on_real_dir(
@@ -1008,7 +997,6 @@ class FlanApp(App):
         raw: str | None,
         flan_file: FlanFile,
         node_id: str,
-        label: str,
     ) -> None:
         if raw is None:
             return
@@ -1016,6 +1004,7 @@ class FlanApp(App):
         if fresh is None:
             return
         dir_path = self._resolve_dir(fresh, raw)
+        label = dir_path.resolve().name or "folder"
         try:
             node = add_real_folder(fresh, node_id, label, dir_path)
         except (OperationError, ValidationError) as error:
