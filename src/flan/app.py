@@ -17,6 +17,7 @@ Key bindings (also shown in the footer):
 - e: edit/rename       d: delete               D: edit dependencies
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      c: cycle task status
+- y: copy the selected item's full ID to the clipboard
 - i: create a first flan file (only offered when no file is found)
 
 Task statuses: new → implemented → complete. Agents move tasks between
@@ -112,6 +113,7 @@ class FlanApp(App):
         Binding("m", "merge_back", "Merge back"),
         Binding("t", "attach", "Attach dir"),
         Binding("c", "cycle_status", "Status"),
+        Binding("y", "copy_id", "Copy ID"),
         Binding("i", "create_file", "Create file", show=False),
     ]
 
@@ -890,6 +892,27 @@ class FlanApp(App):
         save_file(flan_file)
         self._notify_saved(flan_file, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
         self._reload(focus_id=task.id)
+
+    # ------------------------------------------------------------------
+    # Copy ID
+    # ------------------------------------------------------------------
+
+    def action_copy_id(self) -> None:
+        """Copy the selected item's full ID to the clipboard (key: y).
+
+        Terminal text selection does not work inside a Textual app (the
+        app captures the mouse), so the ID is copied via OSC 52 instead.
+        The notification shows the short ID as a readable, typeable
+        fallback for terminals without OSC 52 support.
+        """
+        if isinstance(self.screen, ModalScreen):
+            return
+        view = self._selected()
+        if view is None:
+            self.notify("Select an item to copy its ID", severity="warning")
+            return
+        self.copy_to_clipboard(view.id)
+        self.notify(f"Copied ID {view.short_id} — full ID on clipboard")
 
     # ------------------------------------------------------------------
     # Quit
