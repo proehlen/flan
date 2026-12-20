@@ -253,6 +253,14 @@ def add_real_folder(
     child_flan = dir_path / FLAN_FILENAME
 
     if child_flan.is_file():
+        # A file cannot adopt its own directory: that would save a reference
+        # cycle which only the view layer would detect on the next reload.
+        if child_flan.resolve() == flan_file.path.resolve():
+            raise PlacementError(
+                f"Directory {dir_path} contains the current flan file "
+                f"{flan_file.path} — adding it would create a reference cycle"
+            )
+
         # Adopt case: reference node
         node = Node(
             id=_new_id(),

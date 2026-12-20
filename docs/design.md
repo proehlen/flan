@@ -169,7 +169,8 @@ status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status 
   The directory's name becomes the folder label; rename afterwards with `e`
   if wanted (for adoptions the displayed label comes from the child file's
   root regardless). A reference node if a flan file exists there (adopted,
-  read-through), otherwise an inline node.
+  read-through), otherwise an inline node. The current file's own directory
+  is refused because adopting it would create a reference cycle.
 - **Attach directory to a virtual folder** — virtual → real (inline), also
   via the directory picker (the directory must already exist). Subject to
   the placement rules below.

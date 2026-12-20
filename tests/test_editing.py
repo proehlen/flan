@@ -336,6 +336,31 @@ async def test_add_real_folder_adopts_existing_file_via_ui(tmp_path: Path) -> No
         assert any(BOUNDARY_MARKER in l and "Existing" in l for l in labels)
 
 
+async def test_add_real_folder_own_directory_cycle_refused_via_ui(
+    tmp_path: Path,
+) -> None:
+    """Ctrl+S on the file's own directory must not save a self-reference."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("F")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, DirectoryPickerModal)
+
+        # The picker starts in the flan file's own directory. Selecting it
+        # directly must be refused before anything is written to disk.
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+
+        assert "reference cycle" in _message_text(app).lower()
+        saved = load(tmp_path / "flan.toml")
+        assert set(saved.nodes) == {root.id}
+
+
 # ---------------------------------------------------------------------------
 # Directory picker
 # ---------------------------------------------------------------------------
