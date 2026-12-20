@@ -21,6 +21,7 @@ from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
 from flan.modals import (
     ConfirmModal,
     DependencyPickerModal,
+    DirectoryPickerModal,
     MessageModal,
     TaskFormModal,
     TextPromptModal,
@@ -135,6 +136,15 @@ async def _fill_prompt(pilot, app: FlanApp, value: str) -> None:
     screen = app.screen
     assert isinstance(screen, TextPromptModal)
     screen.query_one("#input", Input).value = value
+    await pilot.press("enter")
+    await _settle(pilot)
+
+
+async def _fill_directory_picker(pilot, app: FlanApp, value: str) -> None:
+    """Type a path into the open DirectoryPickerModal and submit with Enter."""
+    screen = app.screen
+    assert isinstance(screen, DirectoryPickerModal)
+    screen.query_one("#filter", Input).value = value
     await pilot.press("enter")
     await _settle(pilot)
 
@@ -284,12 +294,8 @@ async def test_add_real_folder_inline_via_ui(tmp_path: Path) -> None:
         await pilot.press("F")
         await _settle(pilot)
         await _fill_prompt(pilot, app, "Website")
-        # Second prompt: directory, prefilled with the slugified label.
-        screen = app.screen
-        assert isinstance(screen, TextPromptModal)
-        assert screen.query_one("#input", Input).value == "website"
-        await pilot.press("enter")
-        await _settle(pilot)
+        # Second prompt: directory picker.
+        await _fill_directory_picker(pilot, app, "website")
 
         saved = load(tmp_path / "flan.toml")
         node = next(n for n in saved.nodes.values() if n.label == "Website")
@@ -310,7 +316,7 @@ async def test_add_real_folder_adopts_existing_file_via_ui(tmp_path: Path) -> No
         await pilot.press("F")
         await _settle(pilot)
         await _fill_prompt(pilot, app, "Existing")
-        await _fill_prompt(pilot, app, "existing")
+        await _fill_directory_picker(pilot, app, "existing")
 
         saved = load(tmp_path / "flan.toml")
         node = next(n for n in saved.nodes.values() if n.kind == NodeKind.REFERENCE)
@@ -787,12 +793,7 @@ async def test_attach_directory_via_ui(tmp_path: Path) -> None:
         await pilot.press("t")
         await _settle(pilot)
 
-        # Prompt is prefilled with the slugified label.
-        screen = app.screen
-        assert isinstance(screen, TextPromptModal)
-        assert screen.query_one("#input", Input).value == "someday"
-        await pilot.press("enter")
-        await _settle(pilot)
+        await _fill_directory_picker(pilot, app, "someday")
 
         saved = load(tmp_path / "flan.toml")
         node = saved.nodes[folder.id]
@@ -815,7 +816,7 @@ async def test_attach_directory_placement_error_shown(tmp_path: Path) -> None:
         await pilot.press("t")
         await _settle(pilot)
         # "taken" is already represented by another node.
-        await _fill_prompt(pilot, app, "taken")
+        await _fill_directory_picker(pilot, app, "taken")
 
         text = _message_text(app)
         assert "already represented" in text

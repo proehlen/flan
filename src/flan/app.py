@@ -79,6 +79,7 @@ from flan.model import (
 from flan.modals import (
     ConfirmModal,
     DependencyPickerModal,
+    DirectoryPickerModal,
     HelpModal,
     MessageModal,
     TaskFormModal,
@@ -103,7 +104,6 @@ from flan.operations import (
     save_file,
     set_dependencies,
     set_task_status,
-    slugify,
     split,
     update_task,
 )
@@ -994,13 +994,11 @@ class FlanApp(App):
     ) -> None:
         if label is None:
             return
-        # Default suggestion: ./<slugified-label> (design.md placement rules).
+        # Navigable directory picker starting from the flan file's directory.
         self.push_screen(
-            TextPromptModal(
+            DirectoryPickerModal(
                 f"Directory for '{label}'",
-                f"Relative to {flan_file.path.parent} "
-                f"(adopts the flan file there if one exists)",
-                initial=slugify(label),
+                flan_file.path.parent,
             ),
             lambda raw: self._on_real_dir(raw, flan_file, node_id, label),
         )
@@ -1339,10 +1337,9 @@ class FlanApp(App):
             return
         flan_file = view.flan_file
         self.push_screen(
-            TextPromptModal(
+            DirectoryPickerModal(
                 f"Attach directory to '{view.label}'",
-                f"Relative to {flan_file.path.parent} (created if missing)",
-                initial=slugify(view.label),
+                flan_file.path.parent,
             ),
             lambda raw: self._on_attach_dir(raw, flan_file, node.id),
         )
