@@ -26,13 +26,16 @@ first usable release.
 - Optional dependencies on other tasks (intra-file only — see *Invariants*)
 - **Status**: `new` (default) → `implemented` → `complete`
 - Optional **commit** reference (hash), recorded when work is implemented
+- Optional **status_changed_at** timestamp (UTC), recorded on every status change
 
 Statuses track the life of a task. Agents (see *Agent interface*) may move
 a task between `new` and `implemented`, recording the commit hash of the
 work; only the human marks a task `complete`, in the TUI. A commit
 reference is only valid on a non-`new` task (validated on load). In TOML,
 `status` is omitted when `new` and `commit` when absent, keeping files
-clean.
+clean. `status_changed_at` is recorded whenever the status changes and is
+used to sort completed tasks (most recent first); tasks predating the
+field have no timestamp and sort to the bottom.
 
 ### Nodes (folders)
 
@@ -110,6 +113,7 @@ target_date = 2025-06-01
 depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
 status = "implemented"     # omitted when "new"
 commit = "a1b2c3d4e5f6"    # recorded when implemented
+status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status change
 ```
 
 - Reference nodes store only the path; the label always comes from the child
@@ -231,12 +235,14 @@ Default suggestion: `./<slugified-label>`, created if missing.
   memory; `x` for cut is a common TUI convention that avoids conflicting
   with `d` (delete). Only one item is on the clipboard at a time.
 - **Completed tasks sort last and are collapsible:** within each folder,
-  completed tasks appear after all active (new/implemented) tasks. By default
-  only the last 5 completed tasks are shown; when more are hidden, a
-  "… N more completed" pseudo-node appears at the end of the folder. Pressing
-  Enter on that node expands all completed tasks for that folder. The `H` key
-  cycles global visibility through three states: default (last 5 per folder),
-  hidden (no completed tasks shown), and all (every completed task shown
+  completed tasks appear after all active (new/implemented) tasks, ordered
+  by `status_changed_at` descending (most recently completed first; tasks
+  without a timestamp sort to the bottom). By default only the first 5
+  completed tasks are shown; when more are hidden, a "… N more completed"
+  pseudo-node appears at the end of the folder. Pressing Enter on that node
+  expands all completed tasks for that folder. The `H` key cycles global
+  visibility through three states: default (first 5 per folder), hidden
+  (no completed tasks shown), and all (every completed task shown
   everywhere).
 - **Session state persistence:** the TUI remembers which folders were
   expanded, the cursor position, and completed-task visibility settings

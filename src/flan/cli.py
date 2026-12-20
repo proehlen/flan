@@ -93,6 +93,9 @@ def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
         "description": task.description,
         "status": task.status.value,
         "commit": task.commit,
+        "status_changed_at": (
+            task.status_changed_at.isoformat() if task.status_changed_at else None
+        ),
         "target_date": task.target_date.isoformat() if task.target_date else None,
         "depends_on": task.depends_on,
         "node_id": task.node,
@@ -176,14 +179,15 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 0
 
     node = flan_file.nodes.get(task.node)
-    print(f"ID:          {task.id}")
-    print(f"Label:       {task.label}")
-    print(f"Node:        {node.label if node else '?'} ({task.node[:SHORT_ID_LENGTH]})")
-    print(f"Status:      {task.status.value}")
-    print(f"Commit:      {task.commit or '-'}")
-    print(f"Target date: {task.target_date or '-'}")
-    print(f"Depends on:  {', '.join(d[:SHORT_ID_LENGTH] for d in task.depends_on) or '-'}")
-    print(f"Description: {task.description or '-'}")
+    print(f"ID:             {task.id}")
+    print(f"Label:          {task.label}")
+    print(f"Node:           {node.label if node else '?'} ({task.node[:SHORT_ID_LENGTH]})")
+    print(f"Status:         {task.status.value}")
+    print(f"Status changed: {task.status_changed_at.isoformat() if task.status_changed_at else '-'}")
+    print(f"Commit:         {task.commit or '-'}")
+    print(f"Target date:    {task.target_date or '-'}")
+    print(f"Depends on:     {', '.join(d[:SHORT_ID_LENGTH] for d in task.depends_on) or '-'}")
+    print(f"Description:    {task.description or '-'}")
     return 0
 
 

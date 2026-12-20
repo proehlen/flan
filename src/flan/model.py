@@ -11,7 +11,7 @@ from __future__ import annotations
 import tomllib
 import uuid
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,7 @@ class Task:
     depends_on: list[str] = field(default_factory=list)
     status: TaskStatus = TaskStatus.NEW
     commit: str | None = None  # reference commit hash, set when implemented
+    status_changed_at: datetime | None = None  # UTC timestamp of last status change
 
 
 @dataclass
@@ -309,6 +310,8 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         d["status"] = task.status.value
     if task.commit is not None:
         d["commit"] = task.commit
+    if task.status_changed_at is not None:
+        d["status_changed_at"] = task.status_changed_at.isoformat()
     return d
 
 
@@ -333,6 +336,13 @@ def _parse_task(d: dict[str, Any]) -> Task:
             target_date = date.fromisoformat(raw)
         elif isinstance(raw, date):
             target_date = raw
+    status_changed_at = None
+    if "status_changed_at" in d:
+        raw = d["status_changed_at"]
+        if isinstance(raw, str):
+            status_changed_at = datetime.fromisoformat(raw)
+        elif isinstance(raw, datetime):
+            status_changed_at = raw
     return Task(
         id=d["id"],
         node=d["node"],
@@ -342,6 +352,7 @@ def _parse_task(d: dict[str, Any]) -> Task:
         depends_on=list(d.get("depends_on", [])),
         status=TaskStatus(d["status"]) if "status" in d else TaskStatus.NEW,
         commit=d.get("commit"),
+        status_changed_at=status_changed_at,
     )
 
 

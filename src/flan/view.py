@@ -9,6 +9,7 @@ files are detected and raised as ValidationError.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from flan.model import (
@@ -84,12 +85,14 @@ def build_view(
     the reference node's label comes from the child file's root, falling
     back to the path when the child is missing.
 
-    Completed tasks sort last within each folder. By default only the last
-    ``COMPLETED_TASK_LIMIT`` completed tasks are shown per folder, with a
-    "show more" pseudo-node for the remainder. Set ``show_all_completed``
-    to show all completed tasks everywhere, ``hide_completed`` to hide them
-    entirely, or pass ``expanded_completed`` (a set of node IDs) to show all
-    completed tasks only under those folders.
+    Completed tasks sort last within each folder, ordered by
+    ``status_changed_at`` descending (most recently completed first).
+    Tasks without a timestamp sort to the bottom. By default only the
+    first ``COMPLETED_TASK_LIMIT`` completed tasks are shown per folder,
+    with a "show more" pseudo-node for the remainder. Set
+    ``show_all_completed`` to show all completed tasks everywhere,
+    ``hide_completed`` to hide them entirely, or pass ``expanded_completed``
+    (a set of node IDs) to show all completed tasks only under those folders.
 
     Raises:
         ValidationError: if a reference cycle across files is detected,
@@ -176,12 +179,14 @@ def _add_children(
 ) -> None:
     """Append child folders (then tasks) of ``node`` to ``view``.
 
-    Tasks are sorted with completed tasks last. Completed tasks are limited
-    to ``COMPLETED_TASK_LIMIT`` per folder unless ``show_all_completed`` is
-    True, the folder's ID is in ``expanded_completed``, or ``hide_completed``
-    is False. When ``hide_completed`` is True, completed tasks are omitted
-    entirely. A "show more" pseudo-node is appended when completed tasks
-    are truncated.
+    Tasks are sorted with completed tasks last. Completed tasks are sorted
+    by ``status_changed_at`` descending (most recently completed first);
+    tasks without a timestamp sort to the bottom. Completed tasks are
+    limited to ``COMPLETED_TASK_LIMIT`` per folder unless
+    ``show_all_completed`` is True or the folder's ID is in
+    ``expanded_completed``. When ``hide_completed`` is True, completed
+    tasks are omitted entirely. A "show more" pseudo-node is appended
+    when completed tasks are truncated.
     """
     if expanded_completed is None:
         expanded_completed = set()
@@ -202,6 +207,13 @@ def _add_children(
     active_tasks = [t for t in tasks if t.status != TaskStatus.COMPLETE]
     completed_tasks = [t for t in tasks if t.status == TaskStatus.COMPLETE]
 
+    # Sort completed tasks by status_changed_at descending (most recent first).
+    # Tasks without a timestamp (legacy, pre-field) sort to the bottom.
+    completed_tasks.sort(
+        key=lambda t: t.status_changed_at or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )
+
     # Active tasks first (preserving file order).
     for task in active_tasks:
         task_view = _build_task(task, flan_file)
@@ -219,8 +231,8 @@ def _add_children(
         visible_completed = completed_tasks
         hidden = []
     else:
-        visible_completed = completed_tasks[-COMPLETED_TASK_LIMIT:]
-        hidden = completed_tasks[:-COMPLETED_TASK_LIMIT] if len(completed_tasks) > COMPLETED_TASK_LIMIT else []
+        visible_completed = completed_tasks[:COMPLETED_TASK_LIMIT]
+        hidden = completed_tasks[COMPLETED_TASK_LIMIT:] if len(completed_tasks) > COMPLETED_TASK_LIMIT else []
 
     for task in visible_completed:
         task_view = _build_task(task, flan_file)
