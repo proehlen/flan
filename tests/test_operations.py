@@ -33,6 +33,8 @@ from flan.operations import (
     delete_task,
     edit_task,
     merge_back,
+    move_node,
+    move_task,
     rename_node,
     set_dependencies,
     set_task_status,
@@ -1129,3 +1131,287 @@ def test_set_status_persists_through_save_load(tmp_path: Path) -> None:
     loaded = load_for_edit(ff.path)
     assert loaded.tasks[task.id].status == TaskStatus.IMPLEMENTED
     assert loaded.tasks[task.id].commit == "abc123"
+
+
+# ---------------------------------------------------------------------------
+# Move operations (cut/paste)
+# ---------------------------------------------------------------------------
+
+
+def test_move_task_same_file(tmp_path: Path) -> None:
+    """Moving a task within the same file updates its parent node."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder_a = _add_virtual(ff, root_id, "Folder A")
+    folder_b = _add_virtual(ff, root_id, "Folder B")
+    task = _add_task_to(ff, folder_a.id, "Task")
+
+    move_task(ff, task.id, ff, folder_b.id)
+
+    assert task.id in ff.tasks
+    assert ff.tasks[task.id].node == folder_b.id
+
+
+def test_move_task_same_file_unknown_task(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        move_task(ff, "nonexistent", ff, ff.root.id)
+
+
+def test_move_task_same_file_unknown_target(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    with pytest.raises(OperationError, match="not found"):
+        move_task(ff, task.id, ff, "nonexistent")
+
+
+def test_move_task_cross_file(tmp_path: Path) -> None:
+    """Moving a task across files removes from source, adds to target."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    folder = _add_virtual(source, source.root.id, "Folder")
+    task = _add_task_to(source, folder.id, "Task")
+    save(source)
+    save(target)
+
+    # Reload both fresh
+    source = load(source.path)
+    target = load(target.path)
+
+    move_task(source, task.id, target, target.root.id)
+
+    assert task.id not in source.tasks
+    assert task.id in target.tasks
+    assert target.tasks[task.id].node == target.root.id
+
+    # Verify persistence
+    save(source)
+    save(target)
+    source2 = load(source.path)
+    target2 = load(target.path)
+    assert task.id not in source2.tasks
+    assert task.id in target2.tasks
+
+
+def test_move_task_cross_file_with_deps_refused(tmp_path: Path) -> None:
+    """Cross-file move is refused when it would strand a dependency edge."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    task_a = _add_task_to(source, source.root.id, "Task A")
+    task_b = _add_task_to(source, source.root.id, "Task B", deps=[task_a.id])
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    # Moving task_a would strand task_b's dependency on it
+    with pytest.raises(BoundaryViolationError):
+        move_task(source, task_a.id, target, target.root.id)
+
+
+def test_move_task_cross_file_dep_on_moving_task_refused(tmp_path: Path) -> None:
+    """Cross-file move is refused when the task depends on a staying task."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    task_a = _add_task_to(source, source.root.id, "Task A")
+    task_b = _add_task_to(source, source.root.id, "Task B", deps=[task_a.id])
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    # Moving task_b: it depends on task_a which stays behind
+    with pytest.raises(BoundaryViolationError):
+        move_task(source, task_b.id, target, target.root.id)
+
+
+def test_move_node_same_file(tmp_path: Path) -> None:
+    """Moving a folder within the same file updates its parent."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder_a = _add_virtual(ff, root_id, "Folder A")
+    folder_b = _add_virtual(ff, root_id, "Folder B")
+    child = _add_virtual(ff, folder_a.id, "Child")
+    task = _add_task_to(ff, child.id, "Task")
+
+    move_node(ff, folder_a.id, ff, folder_b.id)
+
+    assert ff.nodes[folder_a.id].parent == folder_b.id
+    # Child and task still under folder_a
+    assert ff.nodes[child.id].parent == folder_a.id
+    assert ff.tasks[task.id].node == child.id
+
+
+def test_move_node_root_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="root"):
+        move_node(ff, ff.root.id, ff, ff.root.id)
+
+
+def test_move_node_into_own_subtree_refused(tmp_path: Path) -> None:
+    """Cannot move a folder into its own descendant (cycle prevention)."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder_a = _add_virtual(ff, root_id, "Folder A")
+    folder_b = _add_virtual(ff, folder_a.id, "Folder B")
+
+    with pytest.raises(OperationError, match="own subtree"):
+        move_node(ff, folder_a.id, ff, folder_b.id)
+
+
+def test_move_node_cross_file(tmp_path: Path) -> None:
+    """Moving a folder subtree across files moves all descendants."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    folder = _add_virtual(source, source.root.id, "Folder")
+    child = _add_virtual(source, folder.id, "Child")
+    task = _add_task_to(source, child.id, "Task")
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    move_node(source, folder.id, target, target.root.id)
+
+    # All moved to target
+    assert folder.id in target.nodes
+    assert child.id in target.nodes
+    assert task.id in target.tasks
+    assert target.nodes[folder.id].parent == target.root.id
+    assert target.nodes[child.id].parent == folder.id
+    assert target.tasks[task.id].node == child.id
+
+    # All removed from source
+    assert folder.id not in source.nodes
+    assert child.id not in source.nodes
+    assert task.id not in source.tasks
+
+
+def test_move_node_cross_file_with_deps_refused(tmp_path: Path) -> None:
+    """Cross-file node move is refused when subtree tasks have external deps."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    folder = _add_virtual(source, source.root.id, "Folder")
+    task_inside = _add_task_to(source, folder.id, "Inside")
+    task_outside = _add_task_to(source, source.root.id, "Outside", deps=[task_inside.id])
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    # Moving folder would strand task_outside's dependency on task_inside
+    with pytest.raises(BoundaryViolationError):
+        move_node(source, folder.id, target, target.root.id)
+
+
+def test_move_node_cross_file_path_recomputed(tmp_path: Path) -> None:
+    """Real node paths are recomputed relative to the target file's directory."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "source" / "sub"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    # Real inline node with path "sub/projects/website" relative to source_dir
+    # Absolute: source_dir/sub/projects/website
+    real = _add_real_inline(source, source.root.id, "Website", "sub/projects/website")
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    # Move from source_dir to source_dir/sub
+    # Old absolute: source_dir/sub/projects/website
+    # New relative from source_dir/sub: projects/website
+    move_node(source, real.id, target, target.root.id)
+
+    assert real.id in target.nodes
+    assert target.nodes[real.id].path == "projects/website"
+
+
+def test_move_node_cross_file_path_outside_region_refused(tmp_path: Path) -> None:
+    """Cross-file move is refused when path would fall outside target's region."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    # Real inline node with path relative to source_dir
+    real = _add_real_inline(source, source.root.id, "Website", "website")
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    # source_dir/website is NOT under target_dir — should be refused
+    with pytest.raises(PlacementError, match="outside"):
+        move_node(source, real.id, target, target.root.id)
+
+
+def test_move_node_cross_file_id_collision_refused(tmp_path: Path) -> None:
+    """Cross-file move is refused on ID collision (defensive, impossible with UUIDs)."""
+    source_dir = tmp_path / "source"
+    target_dir = tmp_path / "target"
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    source = new_file(source_dir / "flan.toml", "source")
+    target = new_file(target_dir / "flan.toml", "target")
+
+    # Manually create a node with the same ID in both files
+    shared_id = str(uuid.uuid4())
+    source.nodes[shared_id] = Node(
+        id=shared_id, kind=NodeKind.VIRTUAL, label="A", parent=source.root.id
+    )
+    target.nodes[shared_id] = Node(
+        id=shared_id, kind=NodeKind.VIRTUAL, label="B", parent=target.root.id
+    )
+    save(source)
+    save(target)
+
+    source = load(source.path)
+    target = load(target.path)
+
+    with pytest.raises(OperationError, match="collision"):
+        move_node(source, shared_id, target, target.root.id)

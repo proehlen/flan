@@ -168,6 +168,15 @@ commit = "a1b2c3d4e5f6"    # recorded when implemented
 - **Merge back** (reference → inline) — reverse of split; deletes the child
   file.
 - **Move tasks/nodes within a file** — free.
+- **Cut/paste (move) tasks and folders** — `x` marks an item with a `✂`
+  indicator (deferred cut — the item stays in the tree until pasted),
+  `p` pastes it into the selected folder, `Escape` cancels. Same-file moves
+  are free. Cross-file moves (across reference boundaries) go through
+  unified boundary validation; real/reference nodes also require path
+  recomputation relative to the target file's directory, and the move is
+  refused if the node's absolute path would fall outside the target's
+  governed region. The root node cannot be cut, and a folder cannot be
+  pasted into its own subtree.
 - **Delete task** — removes the task and scrubs it from `depends_on` lists.
 - **Delete folder** — removes the node and its inline subtree (tasks
   scrubbed from `depends_on` lists). Deleting a *reference* removes only
@@ -215,6 +224,12 @@ Default suggestion: `./<slugified-label>`, created if missing.
   collapses an expanded folder or moves to the parent; `l` expands a collapsed
   folder or moves to the first child. This follows the convention of vim file
   explorers (NERDTree, netrw) and avoids reaching for Enter to toggle folders.
+- **Cut/paste for reorganisation:** `x` cuts the selected task or folder
+  (marked with a `✂` indicator, deferred — the item stays visible until
+  pasted or cancelled with `Escape`). `p` pastes into the selected folder
+  (or a selected task's parent folder). `p` for paste follows vim muscle
+  memory; `x` for cut is a common TUI convention that avoids conflicting
+  with `d` (delete). Only one item is on the clipboard at a time.
 - **Completed tasks sort last and are collapsible:** within each folder,
   completed tasks appear after all active (new/implemented) tasks. By default
   only the last 5 completed tasks are shown; when more are hidden, a
