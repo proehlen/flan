@@ -7,6 +7,9 @@ nix devshell for dependencies.
 Decisions recorded here were agreed in design discussion; update this document
 when a decision changes.
 
+Roadmap: see [v0.1-plan.md](v0.1-plan.md) for the milestone plan toward the
+first usable release.
+
 ## Non-goals
 
 - **Hand-editing flan files is unsupported.** Files are machine-written only.
