@@ -13,11 +13,12 @@ from flan.model import (
     NodeState,
     Source,
     Task,
+    TaskStatus,
     ValidationError,
     load,
     save,
 )
-from flan.view import build_view
+from flan.view import COMPLETED_TASK_LIMIT, SHOW_MORE_MARKER, build_view
 
 
 # ---------------------------------------------------------------------------
@@ -252,3 +253,150 @@ def test_task_detail_fields_carried_into_view(tmp_path: Path) -> None:
     assert task_view.task.depends_on == [dep.id]
     # The view keeps a reference to the source file for dependency lookup.
     assert task_view.flan_file.tasks[dep.id].label == "Dependency task"
+
+
+# ---------------------------------------------------------------------------
+# Completed task sorting and visibility
+# ---------------------------------------------------------------------------
+
+
+def test_completed_tasks_sort_last(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_new = _task("New task", root.id, status=TaskStatus.NEW)
+    task_done = _task("Done task", root.id, status=TaskStatus.COMPLETE)
+    task_impl = _task("Implemented task", root.id, status=TaskStatus.IMPLEMENTED)
+    task_done2 = _task("Done task 2", root.id, status=TaskStatus.COMPLETE)
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root],
+        [task_done, task_new, task_done2, task_impl],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    labels = [c.label for c in view.children]
+    # Active tasks first (in file order), then completed tasks.
+    assert labels == ["New task", "Implemented task", "Done task", "Done task 2"]
+
+
+def test_completed_tasks_limited_to_five_by_default(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    # Should show last 5 completed + a show-more node.
+    task_labels = [c.label for c in view.children if not c.is_show_more]
+    assert len(task_labels) == COMPLETED_TASK_LIMIT
+    assert task_labels == [f"Done {i}" for i in range(3, 8)]
+
+    show_more = [c for c in view.children if c.is_show_more]
+    assert len(show_more) == 1
+    assert show_more[0].hidden_count == 3
+    assert SHOW_MORE_MARKER in show_more[0].label
+    assert "3 more" in show_more[0].label
+
+
+def test_show_all_completed_shows_everything(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"), show_all_completed=True)
+
+    # All 8 completed tasks shown, no show-more node.
+    assert len(view.children) == 8
+    assert not any(c.is_show_more for c in view.children)
+
+
+def test_hide_completed_hides_all_completed(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_new = _task("New task", root.id, status=TaskStatus.NEW)
+    tasks_done = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(3)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], [task_new] + tasks_done)
+
+    view = build_view(load(tmp_path / "flan.toml"), hide_completed=True)
+
+    # Only the new task shown, no completed tasks, no show-more node.
+    assert len(view.children) == 1
+    assert view.children[0].label == "New task"
+
+
+def test_expanded_completed_shows_all_for_specific_folder(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder_a = _virtual("Folder A", root.id)
+    folder_b = _virtual("Folder B", root.id)
+    tasks_a = [
+        _task(f"A-Done {i}", folder_a.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    tasks_b = [
+        _task(f"B-Done {i}", folder_b.id, status=TaskStatus.COMPLETE)
+        for i in range(8)
+    ]
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, folder_a, folder_b],
+        tasks_a + tasks_b,
+    )
+
+    # Only expand folder A.
+    view = build_view(
+        load(tmp_path / "flan.toml"),
+        expanded_completed={folder_a.id},
+    )
+
+    folder_a_view = next(c for c in view.children if c.label == "Folder A")
+    folder_b_view = next(c for c in view.children if c.label == "Folder B")
+
+    # Folder A: all 8 shown, no show-more.
+    a_tasks = [c for c in folder_a_view.children if not c.is_show_more]
+    assert len(a_tasks) == 8
+    assert not any(c.is_show_more for c in folder_a_view.children)
+
+    # Folder B: only 5 shown + show-more.
+    b_tasks = [c for c in folder_b_view.children if not c.is_show_more]
+    assert len(b_tasks) == COMPLETED_TASK_LIMIT
+    assert any(c.is_show_more for c in folder_b_view.children)
+
+
+def test_exactly_five_completed_no_show_more(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE)
+        for i in range(5)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    # Exactly 5: all shown, no show-more node needed.
+    assert len(view.children) == 5
+    assert not any(c.is_show_more for c in view.children)
+
+
+def test_show_more_node_has_correct_parent(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    tasks = [
+        _task(f"Done {i}", folder.id, status=TaskStatus.COMPLETE)
+        for i in range(7)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root, folder], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    folder_view = view.children[0]
+    show_more = next(c for c in folder_view.children if c.is_show_more)
+    assert show_more.parent is folder_view
+    assert show_more.hidden_count == 2

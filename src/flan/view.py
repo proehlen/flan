@@ -17,11 +17,15 @@ from flan.model import (
     NodeKind,
     NodeState,
     Task,
+    TaskStatus,
     ValidationError,
     load,
 )
 
 FLAN_FILENAME = "flan.toml"
+
+# Default number of completed tasks shown per folder before a "show more" node.
+COMPLETED_TASK_LIMIT = 5
 
 # Display markers (constants so the UI and tests agree on them).
 BOUNDARY_MARKER = "📄"  # root of a reference subtree (file boundary)
@@ -29,6 +33,7 @@ CONFLICT_MARKER = "⚠ conflict"  # inline content + child file present
 MISSING_MARKER = "⚠ missing"  # reference whose child file is missing
 IMPLEMENTED_MARKER = "⚒"  # task implemented; short commit hash follows
 COMPLETE_MARKER = "✓"  # task complete (human-confirmed)
+SHOW_MORE_MARKER = "…"  # additional completed tasks hidden behind a toggle
 
 
 @dataclass
@@ -45,6 +50,8 @@ class ViewNode:
     state: NodeState = NodeState.OK
     children: list[ViewNode] = field(default_factory=list)
     parent: ViewNode | None = field(default=None, repr=False, compare=False)
+    is_show_more: bool = False  # True for the "show more completed" pseudo-node
+    hidden_count: int = 0  # Number of completed tasks hidden behind this node
 
     @property
     def short_id(self) -> str:
@@ -65,18 +72,37 @@ class ViewNode:
         return self.flan_file
 
 
-def build_view(flan_file: FlanFile) -> ViewNode:
+def build_view(
+    flan_file: FlanFile,
+    show_all_completed: bool = False,
+    hide_completed: bool = False,
+    expanded_completed: set[str] | None = None,
+) -> ViewNode:
     """Build the read-through view tree rooted at the file's root node.
 
     Reference subtrees are loaded from their child files (read-through);
     the reference node's label comes from the child file's root, falling
     back to the path when the child is missing.
 
+    Completed tasks sort last within each folder. By default only the last
+    ``COMPLETED_TASK_LIMIT`` completed tasks are shown per folder, with a
+    "show more" pseudo-node for the remainder. Set ``show_all_completed``
+    to show all completed tasks everywhere, ``hide_completed`` to hide them
+    entirely, or pass ``expanded_completed`` (a set of node IDs) to show all
+    completed tasks only under those folders.
+
     Raises:
         ValidationError: if a reference cycle across files is detected,
             or a child file violates invariants.
     """
-    return _build_node(flan_file.root, flan_file, chain=(flan_file.path.resolve(),))
+    return _build_node(
+        flan_file.root,
+        flan_file,
+        chain=(flan_file.path.resolve(),),
+        show_all_completed=show_all_completed,
+        hide_completed=hide_completed,
+        expanded_completed=expanded_completed or set(),
+    )
 
 
 def _build_node(
@@ -84,8 +110,13 @@ def _build_node(
     flan_file: FlanFile,
     chain: tuple[Path, ...],
     boundary: bool = False,
+    show_all_completed: bool = False,
+    hide_completed: bool = False,
+    expanded_completed: set[str] | None = None,
 ) -> ViewNode:
     """Build the ViewNode for a folder node, resolving references."""
+    if expanded_completed is None:
+        expanded_completed = set()
     view = ViewNode(
         id=node.id,
         label=node.label,
@@ -111,10 +142,26 @@ def _build_node(
         view.flan_file = child
         view.state = NodeState.OK
         view.label = child.root.label
-        _add_children(view, child.root, child, chain + (child_path,))
+        _add_children(
+            view,
+            child.root,
+            child,
+            chain + (child_path,),
+            show_all_completed=show_all_completed,
+            hide_completed=hide_completed,
+            expanded_completed=expanded_completed,
+        )
         return view
 
-    _add_children(view, node, flan_file, chain)
+    _add_children(
+        view,
+        node,
+        flan_file,
+        chain,
+        show_all_completed=show_all_completed,
+        hide_completed=hide_completed,
+        expanded_completed=expanded_completed,
+    )
     return view
 
 
@@ -123,16 +170,74 @@ def _add_children(
     node: Node,
     flan_file: FlanFile,
     chain: tuple[Path, ...],
+    show_all_completed: bool = False,
+    hide_completed: bool = False,
+    expanded_completed: set[str] | None = None,
 ) -> None:
-    """Append child folders (then tasks) of ``node`` to ``view``."""
+    """Append child folders (then tasks) of ``node`` to ``view``.
+
+    Tasks are sorted with completed tasks last. Completed tasks are limited
+    to ``COMPLETED_TASK_LIMIT`` per folder unless ``show_all_completed`` is
+    True, the folder's ID is in ``expanded_completed``, or ``hide_completed``
+    is False. When ``hide_completed`` is True, completed tasks are omitted
+    entirely. A "show more" pseudo-node is appended when completed tasks
+    are truncated.
+    """
+    if expanded_completed is None:
+        expanded_completed = set()
+
     for child in flan_file.children_of(node.id):
-        child_view = _build_node(child, flan_file, chain)
+        child_view = _build_node(
+            child,
+            flan_file,
+            chain,
+            show_all_completed=show_all_completed,
+            hide_completed=hide_completed,
+            expanded_completed=expanded_completed,
+        )
         child_view.parent = view
         view.children.append(child_view)
-    for task in flan_file.tasks_in(node.id):
+
+    tasks = flan_file.tasks_in(node.id)
+    active_tasks = [t for t in tasks if t.status != TaskStatus.COMPLETE]
+    completed_tasks = [t for t in tasks if t.status == TaskStatus.COMPLETE]
+
+    # Active tasks first (preserving file order).
+    for task in active_tasks:
         task_view = _build_task(task, flan_file)
         task_view.parent = view
         view.children.append(task_view)
+
+    # Completed tasks last, subject to visibility settings.
+    if hide_completed:
+        return
+
+    show_all_here = (
+        show_all_completed or node.id in expanded_completed
+    )
+    if show_all_here:
+        visible_completed = completed_tasks
+        hidden = []
+    else:
+        visible_completed = completed_tasks[-COMPLETED_TASK_LIMIT:]
+        hidden = completed_tasks[:-COMPLETED_TASK_LIMIT] if len(completed_tasks) > COMPLETED_TASK_LIMIT else []
+
+    for task in visible_completed:
+        task_view = _build_task(task, flan_file)
+        task_view.parent = view
+        view.children.append(task_view)
+
+    if hidden:
+        show_more = ViewNode(
+            id=f"__show_more__{node.id}",
+            label=f"{SHOW_MORE_MARKER} {len(hidden)} more completed",
+            is_task=False,
+            flan_file=flan_file,
+            is_show_more=True,
+            hidden_count=len(hidden),
+        )
+        show_more.parent = view
+        view.children.append(show_more)
 
 
 def _build_task(task: Task, flan_file: FlanFile) -> ViewNode:
