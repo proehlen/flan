@@ -1,0 +1,867 @@
+"""Headless tests for the Flan editing UI (M5) using Textual's run_test.
+
+Covers the main editing flows: add/edit/delete tasks and folders,
+dependency editing via the fuzzy picker (same-file only), write-through
+edits to child files, and split / merge-back / attach-directory with
+conflict lists shown on refusal.
+"""
+
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Callable
+
+import pytest
+from rich.text import Text
+from textual.widgets import Input, OptionList, Static, Tree
+from textual.widgets._tree import TreeNode
+
+from flan.app import FlanApp
+from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
+from flan.modals import (
+    ConfirmModal,
+    DependencyPickerModal,
+    MessageModal,
+    TaskFormModal,
+    TextPromptModal,
+)
+from flan.view import BOUNDARY_MARKER, ViewNode
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _write_flan(path: Path, nodes: list[Node], tasks: list[Task] | None = None) -> FlanFile:
+    """Write a flan file with the given nodes and tasks and return it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ff = FlanFile(path=path)
+    for node in nodes:
+        ff.nodes[node.id] = node
+    for task in tasks or []:
+        ff.tasks[task.id] = task
+    save(ff)
+    return ff
+
+
+def _root(label: str = "root") -> Node:
+    return Node(id=str(uuid.uuid4()), kind=NodeKind.ROOT, label=label)
+
+
+def _virtual(label: str, parent_id: str) -> Node:
+    return Node(id=str(uuid.uuid4()), kind=NodeKind.VIRTUAL, label=label, parent=parent_id)
+
+
+def _real(label: str, parent_id: str, path: str, source: Source = Source.INLINE) -> Node:
+    return Node(
+        id=str(uuid.uuid4()),
+        kind=NodeKind.REAL,
+        label=label,
+        parent=parent_id,
+        path=path,
+        source=source,
+    )
+
+
+def _reference(label: str, parent_id: str, path: str) -> Node:
+    return Node(
+        id=str(uuid.uuid4()),
+        kind=NodeKind.REFERENCE,
+        label=label,
+        parent=parent_id,
+        path=path,
+    )
+
+
+def _task(label: str, node_id: str, **kwargs) -> Task:
+    return Task(id=str(uuid.uuid4()), node=node_id, label=label, **kwargs)
+
+
+def _walk(node: TreeNode[ViewNode]):
+    yield node
+    for child in node.children:
+        yield from _walk(child)
+
+
+def _plain(label) -> str:
+    return label.plain if isinstance(label, Text) else str(label)
+
+
+def _tree_labels(tree: Tree) -> list[str]:
+    return [_plain(node.label) for node in _walk(tree.root)]
+
+
+def _find_node(tree: Tree, predicate: Callable[[ViewNode], bool]) -> TreeNode[ViewNode]:
+    return next(node for node in _walk(tree.root) if node.data and predicate(node.data))
+
+
+async def _settle(pilot, rounds: int = 5) -> None:
+    """Let deferred callbacks (call_after_refresh) and messages process."""
+    for _ in range(rounds):
+        await pilot.pause()
+
+
+async def _select(pilot, app: FlanApp, predicate: Callable[[ViewNode], bool]) -> None:
+    """Move the tree cursor to the first node matching ``predicate``."""
+    tree = app.query_one("#tree", Tree)
+    node = _find_node(tree, predicate)
+    # Expand ancestors so the node is visible before moving the cursor.
+    ancestor = node.parent
+    while ancestor is not None:
+        ancestor.expand()
+        ancestor = ancestor.parent
+    await _settle(pilot)
+    tree.move_cursor(node)
+    await _settle(pilot)
+
+
+async def _fill_task_form(pilot, app: FlanApp, **fields: str) -> None:
+    """Fill the open TaskFormModal and submit with Enter."""
+    screen = app.screen
+    assert isinstance(screen, TaskFormModal)
+    for field_id, value in fields.items():
+        screen.query_one(f"#{field_id}", Input).value = value
+    await pilot.press("enter")
+    await _settle(pilot)
+
+
+async def _fill_prompt(pilot, app: FlanApp, value: str) -> None:
+    """Fill the open TextPromptModal and submit with Enter."""
+    screen = app.screen
+    assert isinstance(screen, TextPromptModal)
+    screen.query_one("#input", Input).value = value
+    await pilot.press("enter")
+    await _settle(pilot)
+
+
+def _message_text(app: FlanApp) -> str:
+    """The text of the open MessageModal."""
+    screen = app.screen
+    assert isinstance(screen, MessageModal)
+    content = screen.query_one("#message", Static).content
+    return content.plain if isinstance(content, Text) else str(content)
+
+
+# ---------------------------------------------------------------------------
+# Add task
+# ---------------------------------------------------------------------------
+
+
+async def test_add_task_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(
+            pilot,
+            app,
+            label="Write docs",
+            description="First pass",
+            **{"target-date": "2025-06-01"},
+        )
+
+        tree = app.query_one("#tree", Tree)
+        assert "Write docs" in _tree_labels(tree)
+
+        # Persisted to disk with all fields.
+        saved = load(tmp_path / "flan.toml")
+        task = next(t for t in saved.tasks.values() if t.label == "Write docs")
+        assert task.node == root.id
+        assert task.description == "First pass"
+        assert task.target_date == date(2025, 6, 1)
+
+
+async def test_add_task_empty_label_shows_error_and_stays_open(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await pilot.press("enter")  # submit with empty label
+        await _settle(pilot)
+
+        # Modal stays open with an error; nothing saved.
+        assert isinstance(app.screen, TaskFormModal)
+        assert load(tmp_path / "flan.toml").tasks == {}
+
+
+async def test_add_task_bad_date_shows_error(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="Task", **{"target-date": "not-a-date"})
+
+        assert isinstance(app.screen, TaskFormModal)
+        assert load(tmp_path / "flan.toml").tasks == {}
+
+
+async def test_add_task_escape_cancels(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        assert not isinstance(app.screen, TaskFormModal)
+        assert load(tmp_path / "flan.toml").tasks == {}
+
+
+# ---------------------------------------------------------------------------
+# Add folders
+# ---------------------------------------------------------------------------
+
+
+async def test_add_virtual_folder_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("f")
+        await _settle(pilot)
+        await _fill_prompt(pilot, app, "Someday")
+
+        tree = app.query_one("#tree", Tree)
+        assert "Someday" in _tree_labels(tree)
+        saved = load(tmp_path / "flan.toml")
+        node = next(n for n in saved.nodes.values() if n.label == "Someday")
+        assert node.kind == NodeKind.VIRTUAL
+        assert node.parent == root.id
+
+
+async def test_add_real_folder_inline_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("F")
+        await _settle(pilot)
+        await _fill_prompt(pilot, app, "Website")
+        # Second prompt: directory, prefilled with the slugified label.
+        screen = app.screen
+        assert isinstance(screen, TextPromptModal)
+        assert screen.query_one("#input", Input).value == "website"
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        node = next(n for n in saved.nodes.values() if n.label == "Website")
+        assert node.kind == NodeKind.REAL
+        assert node.source == Source.INLINE
+        assert node.path == "website"
+
+
+async def test_add_real_folder_adopts_existing_file_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    child_root = _root("Existing")
+    _write_flan(tmp_path / "existing" / "flan.toml", [child_root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("F")
+        await _settle(pilot)
+        await _fill_prompt(pilot, app, "Existing")
+        await _fill_prompt(pilot, app, "existing")
+
+        saved = load(tmp_path / "flan.toml")
+        node = next(n for n in saved.nodes.values() if n.kind == NodeKind.REFERENCE)
+        assert node.path == "existing"
+        # Read-through: the tree shows the child root's label with a marker.
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert any(BOUNDARY_MARKER in l and "Existing" in l for l in labels)
+
+
+# ---------------------------------------------------------------------------
+# Edit and delete
+# ---------------------------------------------------------------------------
+
+
+async def test_edit_task_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    task = _task("Old label", root.id, description="old")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("e")
+        await _settle(pilot)
+
+        # Form is prefilled.
+        screen = app.screen
+        assert isinstance(screen, TaskFormModal)
+        assert screen.query_one("#label", Input).value == "Old label"
+
+        await _fill_task_form(pilot, app, label="New label", description="new desc")
+
+        saved = load(tmp_path / "flan.toml")
+        updated = saved.tasks[task.id]
+        assert updated.label == "New label"
+        assert updated.description == "new desc"
+        assert updated.target_date is None  # cleared
+
+
+async def test_rename_folder_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    folder = _virtual("Old name", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Old name")
+        await pilot.press("e")
+        await _settle(pilot)
+        await _fill_prompt(pilot, app, "New name")
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.nodes[folder.id].label == "New name"
+
+
+async def test_delete_task_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    task = _task("Doomed", root.id)
+    keeper = _task("Keeper", root.id, depends_on=[task.id])
+    _write_flan(tmp_path / "flan.toml", [root], [task, keeper])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Doomed")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.click("#yes")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert task.id not in saved.tasks
+        assert keeper.id in saved.tasks
+        # Dependency on the deleted task is scrubbed.
+        assert saved.tasks[keeper.id].depends_on == []
+        tree = app.query_one("#tree", Tree)
+        assert "Doomed" not in _tree_labels(tree)
+
+
+async def test_delete_task_cancel_keeps_task(tmp_path: Path) -> None:
+    root = _root("my-project")
+    task = _task("Doomed", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("d")
+        await _settle(pilot)
+        await pilot.click("#no")
+        await _settle(pilot)
+
+        assert task.id in load(tmp_path / "flan.toml").tasks
+
+
+async def test_delete_folder_removes_subtree_via_ui(tmp_path: Path) -> None:
+    root = _root("my-project")
+    folder = _virtual("Someday", root.id)
+    nested = _virtual("Nested", folder.id)
+    task = _task("Someday task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder, nested], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Someday")
+        await pilot.press("d")
+        await _settle(pilot)
+        await pilot.click("#yes")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert folder.id not in saved.nodes
+        assert nested.id not in saved.nodes
+        assert task.id not in saved.tasks
+        assert root.id in saved.nodes
+
+
+async def test_delete_root_refused(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        # Cursor starts on the root.
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert not isinstance(app.screen, ConfirmModal)
+        assert root.id in load(tmp_path / "flan.toml").nodes
+
+
+# ---------------------------------------------------------------------------
+# Dependencies (fuzzy picker)
+# ---------------------------------------------------------------------------
+
+
+async def test_dependency_picker_sets_dependencies(tmp_path: Path) -> None:
+    root = _root("my-project")
+    a = _task("Alpha", root.id)
+    b = _task("Beta", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [a, b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Alpha")
+        await pilot.press("D")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, DependencyPickerModal)
+        # The edited task itself is not offered.
+        option_list = screen.query_one("#options", OptionList)
+        prompts = [str(o.prompt) for o in option_list.options]
+        assert len(prompts) == 1
+        assert "Beta" in prompts[0]
+        assert "Alpha" not in prompts[0]
+
+        # Fuzzy filter: "ba" matches "Beta" as a subsequence.
+        await pilot.press(*"ba")
+        await _settle(pilot)
+        assert option_list.option_count == 1
+
+        # Enter toggles the highlighted option; Ctrl+S saves.
+        await pilot.press("enter")
+        await _settle(pilot)
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[a.id].depends_on == [b.id]
+
+
+async def test_dependency_picker_offers_same_file_tasks_only(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    parent_task = _task("Parent task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, ref], [parent_task])
+
+    child_root = _root("child")
+    child_task = _task("Child task", child_root.id)
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root], [child_task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Parent task")
+        await pilot.press("D")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, DependencyPickerModal)
+        option_list = screen.query_one("#options", OptionList)
+        prompts = [str(o.prompt) for o in option_list.options]
+        # No other parent-file tasks, and the child file's task is never
+        # offered (same-file invariant).
+        assert prompts == []
+        await pilot.press("escape")
+        await _settle(pilot)
+
+
+async def test_dependency_picker_escape_cancels(tmp_path: Path) -> None:
+    root = _root("my-project")
+    a = _task("Alpha", root.id)
+    b = _task("Beta", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [a, b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Alpha")
+        await pilot.press("D")
+        await _settle(pilot)
+        await pilot.press("enter")  # toggle Beta
+        await _settle(pilot)
+        await pilot.press("escape")  # cancel instead of saving
+        await _settle(pilot)
+
+        assert load(tmp_path / "flan.toml").tasks[a.id].depends_on == []
+
+
+# ---------------------------------------------------------------------------
+# Write-through to child files
+# ---------------------------------------------------------------------------
+
+
+async def test_edit_task_in_reference_subtree_writes_through(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    parent_task = _task("Parent task", root.id)
+    parent_file = _write_flan(tmp_path / "flan.toml", [root, ref], [parent_task])
+    parent_contents = (tmp_path / "flan.toml").read_text()
+
+    child_root = _root("child")
+    child_task = _task("Child task", child_root.id)
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root], [child_task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Child task")
+        await pilot.press("e")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="Edited child task")
+
+        # The child file was written; the parent file is untouched.
+        child_saved = load(tmp_path / "child" / "flan.toml")
+        assert child_saved.tasks[child_task.id].label == "Edited child task"
+        assert (tmp_path / "flan.toml").read_text() == parent_contents
+
+        tree = app.query_one("#tree", Tree)
+        assert "Edited child task" in _tree_labels(tree)
+
+
+async def test_add_task_under_reference_root_goes_to_child_file(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    child_root = _root("child")
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.boundary)
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="New child task")
+
+        child_saved = load(tmp_path / "child" / "flan.toml")
+        task = next(t for t in child_saved.tasks.values() if t.label == "New child task")
+        assert task.node == child_root.id
+        # Parent file has no tasks.
+        assert load(tmp_path / "flan.toml").tasks == {}
+
+
+async def test_rename_reference_folder_writes_through_to_child_root(
+    tmp_path: Path,
+) -> None:
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    child_root = _root("child")
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.boundary)
+        await pilot.press("e")
+        await _settle(pilot)
+        await _fill_prompt(pilot, app, "Renamed child")
+
+        child_saved = load(tmp_path / "child" / "flan.toml")
+        assert child_saved.root.label == "Renamed child"
+        tree = app.query_one("#tree", Tree)
+        assert any("Renamed child" in l for l in _tree_labels(tree))
+
+
+# ---------------------------------------------------------------------------
+# Split / merge back / attach
+# ---------------------------------------------------------------------------
+
+
+async def test_split_via_ui(tmp_path: Path) -> None:
+    root = _root("parent")
+    real = _real("Website", root.id, "website")
+    task = _task("Website task", real.id)
+    _write_flan(tmp_path / "flan.toml", [root, real], [task])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Website")
+        await pilot.press("s")
+        await _settle(pilot)
+
+        # Child file created; parent now holds a reference.
+        assert (tmp_path / "website" / "flan.toml").is_file()
+        parent_saved = load(tmp_path / "flan.toml")
+        assert parent_saved.nodes[real.id].kind == NodeKind.REFERENCE
+        assert task.id not in parent_saved.tasks
+        child_saved = load(tmp_path / "website" / "flan.toml")
+        assert task.id in child_saved.tasks
+
+        # Tree re-renders read-through with the boundary marker.
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert any(BOUNDARY_MARKER in l for l in labels)
+        assert "Website task" in labels
+
+
+async def test_split_refused_shows_conflict_list(tmp_path: Path) -> None:
+    root = _root("parent")
+    real = _real("Website", root.id, "website")
+    moving = _task("Moving task", real.id)
+    staying = _task("Staying task", root.id, depends_on=[moving.id])
+    _write_flan(tmp_path / "flan.toml", [root, real], [moving, staying])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Website")
+        await pilot.press("s")
+        await _settle(pilot)
+
+        # Refused: a message modal shows the conflict list with short IDs.
+        text = _message_text(app)
+        assert "Split refused" in text or "refused" in text
+        assert "Staying task" in text
+        assert "Moving task" in text
+        assert staying.id[:8] in text
+        assert moving.id[:8] in text
+
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # Nothing was written.
+        assert not (tmp_path / "website" / "flan.toml").exists()
+        assert load(tmp_path / "flan.toml").nodes[real.id].kind == NodeKind.REAL
+
+
+async def test_merge_back_via_ui(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    child_root = _root("child")
+    child_task = _task("Child task", child_root.id)
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root], [child_task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.boundary)
+        await pilot.press("m")
+        await _settle(pilot)
+
+        # Child file deleted; content merged inline into the parent.
+        assert not (tmp_path / "child" / "flan.toml").exists()
+        parent_saved = load(tmp_path / "flan.toml")
+        assert parent_saved.nodes[ref.id].kind == NodeKind.REAL
+        assert parent_saved.nodes[ref.id].source == Source.INLINE
+        assert child_task.id in parent_saved.tasks
+
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert not any(BOUNDARY_MARKER in l for l in labels)
+        assert "Child task" in labels
+
+
+async def test_attach_directory_via_ui(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Someday", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Someday")
+        await pilot.press("t")
+        await _settle(pilot)
+
+        # Prompt is prefilled with the slugified label.
+        screen = app.screen
+        assert isinstance(screen, TextPromptModal)
+        assert screen.query_one("#input", Input).value == "someday"
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        node = saved.nodes[folder.id]
+        assert node.kind == NodeKind.REAL
+        assert node.source == Source.INLINE
+        assert node.path == "someday"
+        assert (tmp_path / "someday").is_dir()
+
+
+async def test_attach_directory_placement_error_shown(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Someday", root.id)
+    other = _real("Other", root.id, "taken")
+    _write_flan(tmp_path / "flan.toml", [root, folder, other])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Someday")
+        await pilot.press("t")
+        await _settle(pilot)
+        # "taken" is already represented by another node.
+        await _fill_prompt(pilot, app, "taken")
+
+        text = _message_text(app)
+        assert "already represented" in text
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # The virtual folder is unchanged.
+        assert load(tmp_path / "flan.toml").nodes[folder.id].kind == NodeKind.VIRTUAL
+
+
+# ---------------------------------------------------------------------------
+# Guards
+# ---------------------------------------------------------------------------
+
+
+async def test_editing_keys_ignored_while_modal_open(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        assert isinstance(app.screen, TaskFormModal)
+        # "d" would delete if it reached the app; the modal must swallow it.
+        await pilot.press("d")
+        await _settle(pilot)
+        assert isinstance(app.screen, TaskFormModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert load(tmp_path / "flan.toml").nodes[root.id] is not None
+
+
+async def test_editing_disabled_when_no_flan_file(tmp_path: Path) -> None:
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        assert not isinstance(app.screen, TaskFormModal)
+
+
+async def test_dependency_picker_arrow_navigation(tmp_path: Path) -> None:
+    root = _root("my-project")
+    a = _task("Alpha", root.id)
+    b = _task("Beta", root.id)
+    c = _task("Gamma", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [a, b, c])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Alpha")
+        await pilot.press("D")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, DependencyPickerModal)
+        option_list = screen.query_one("#options", OptionList)
+        assert option_list.option_count == 2
+        assert option_list.highlighted == 0
+
+        # Down arrow moves the highlight while the filter keeps focus.
+        await pilot.press("down")
+        await _settle(pilot)
+        assert option_list.highlighted == 1
+
+        # Enter toggles the highlighted option (Gamma), Ctrl+S saves.
+        await pilot.press("enter")
+        await _settle(pilot)
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[a.id].depends_on == [c.id]
+
+
+# ---------------------------------------------------------------------------
+# First-run creation (no flan file found)
+# ---------------------------------------------------------------------------
+
+
+async def test_no_file_state_offers_creation(tmp_path: Path) -> None:
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        detail = app.query_one("#detail", Static).content
+        text = detail.plain if isinstance(detail, Text) else str(detail)
+        assert "No flan.toml found" in text
+        assert "Press i to create" in text
+        assert str(tmp_path.resolve()) in text
+
+
+async def test_create_first_file_via_ui(tmp_path: Path) -> None:
+    project = tmp_path / "my-project"
+    project.mkdir()
+
+    app = FlanApp(start=project)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("i")
+        await _settle(pilot)
+
+        # File created, root labeled after the directory, tree populated.
+        assert (project / "flan.toml").is_file()
+        saved = load(project / "flan.toml")
+        assert saved.root.label == "my-project"
+
+        tree = app.query_one("#tree", Tree)
+        assert "my-project" in _tree_labels(tree)
+
+        # The app is now fully editable: add a task to the new root.
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="First task")
+        saved = load(project / "flan.toml")
+        assert any(t.label == "First task" for t in saved.tasks.values())
+
+
+async def test_create_key_ignored_when_file_exists(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+    before = (tmp_path / "flan.toml").read_text()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("i")
+        await _settle(pilot)
+
+        # Nothing changed: no new file, no modal, file untouched.
+        assert (tmp_path / "flan.toml").read_text() == before
+        assert not isinstance(app.screen, TextPromptModal)
+        tree = app.query_one("#tree", Tree)
+        assert "my-project" in _tree_labels(tree)

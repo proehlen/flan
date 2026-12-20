@@ -42,11 +42,25 @@ class ViewNode:
     boundary: bool = False  # True for the root of a reference subtree
     state: NodeState = NodeState.OK
     children: list[ViewNode] = field(default_factory=list)
+    parent: ViewNode | None = field(default=None, repr=False, compare=False)
 
     @property
     def short_id(self) -> str:
         """Git-style short ID: first 8 hex chars."""
         return self.id[:8]
+
+    @property
+    def owner_file(self) -> FlanFile:
+        """The file that contains this item's own record.
+
+        For tasks and inline nodes this is ``flan_file``. For the root of
+        a reference subtree it is the *parent* file (which holds the
+        reference entry), while ``flan_file`` is the child file holding
+        the content.
+        """
+        if self.parent is not None:
+            return self.parent.flan_file
+        return self.flan_file
 
 
 def build_view(flan_file: FlanFile) -> ViewNode:
@@ -110,9 +124,13 @@ def _add_children(
 ) -> None:
     """Append child folders (then tasks) of ``node`` to ``view``."""
     for child in flan_file.children_of(node.id):
-        view.children.append(_build_node(child, flan_file, chain))
+        child_view = _build_node(child, flan_file, chain)
+        child_view.parent = view
+        view.children.append(child_view)
     for task in flan_file.tasks_in(node.id):
-        view.children.append(_build_task(task, flan_file))
+        task_view = _build_task(task, flan_file)
+        task_view.parent = view
+        view.children.append(task_view)
 
 
 def _build_task(task: Task, flan_file: FlanFile) -> ViewNode:

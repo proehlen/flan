@@ -13,9 +13,11 @@ from flan.model import (
     NodeState,
     Source,
     Task,
+    ValidationError,
     load,
     new_file,
     save,
+    validate,
 )
 from flan.operations import (
     BoundaryViolationError,
@@ -25,10 +27,15 @@ from flan.operations import (
     add_task,
     add_virtual_folder,
     attach_directory,
+    create_file,
+    delete_node,
     delete_task,
     edit_task,
     merge_back,
+    rename_node,
+    set_dependencies,
     split,
+    update_task,
 )
 
 
@@ -847,3 +854,223 @@ def test_boundary_validation_multiple_conflicts(tmp_path: Path) -> None:
         split(ff, real.id)
 
     assert len(exc_info.value.conflicts) == 2
+
+
+# ---------------------------------------------------------------------------
+# Delete node (M5)
+# ---------------------------------------------------------------------------
+
+
+def test_delete_node_removes_subtree_and_scrubs_deps(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder = _add_virtual(ff, root_id, "Someday")
+    child = _add_virtual(ff, folder.id, "Nested")
+    keep = _add_task_to(ff, root_id, "Keep")
+    gone = _add_task_to(ff, folder.id, "Gone")
+    nested = _add_task_to(ff, child.id, "Nested task")
+    # A remaining task depends on a task inside the deleted subtree.
+    ff.tasks[keep.id].depends_on = [gone.id]
+    save(ff)
+
+    delete_node(ff, folder.id)
+
+    assert folder.id not in ff.nodes
+    assert child.id not in ff.nodes
+    assert gone.id not in ff.tasks
+    assert nested.id not in ff.tasks
+    assert keep.id in ff.tasks
+    assert ff.tasks[keep.id].depends_on == []
+    assert validate(ff) == []
+
+
+def test_delete_node_root_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="root"):
+        delete_node(ff, ff.root.id)
+
+
+def test_delete_node_unknown_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        delete_node(ff, str(uuid.uuid4()))
+
+
+def test_delete_reference_node_leaves_child_file(tmp_path: Path) -> None:
+    """Deleting a reference removes only the entry; the child file stays."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    ref = _add_reference(ff, root_id, "Child", "child")
+    save(ff)
+
+    child_dir = tmp_path / "child"
+    child_dir.mkdir()
+    child_ff = new_file(child_dir / "flan.toml", "Child")
+    save(child_ff)
+
+    delete_node(ff, ref.id)
+    save(ff)
+
+    assert ref.id not in ff.nodes
+    # Child file untouched on disk.
+    assert (child_dir / "flan.toml").is_file()
+    reloaded = load(tmp_path / "flan.toml")
+    assert ref.id not in reloaded.nodes
+
+
+# ---------------------------------------------------------------------------
+# Rename node (M5)
+# ---------------------------------------------------------------------------
+
+
+def test_rename_node_updates_label(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    folder = _add_virtual(ff, ff.root.id, "Old")
+    save(ff)
+
+    node = rename_node(ff, folder.id, "New")
+    assert node.label == "New"
+    save(ff)
+    assert load(tmp_path / "flan.toml").nodes[folder.id].label == "New"
+
+
+def test_rename_node_empty_label_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    folder = _add_virtual(ff, ff.root.id, "Old")
+    with pytest.raises(OperationError, match="empty"):
+        rename_node(ff, folder.id, "")
+
+
+def test_rename_node_unknown_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        rename_node(ff, str(uuid.uuid4()), "New")
+
+
+# ---------------------------------------------------------------------------
+# Set dependencies (M5)
+# ---------------------------------------------------------------------------
+
+
+def test_set_dependencies_basic(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    a = _add_task_to(ff, ff.root.id, "A")
+    b = _add_task_to(ff, ff.root.id, "B")
+    save(ff)
+
+    task = set_dependencies(ff, a.id, [b.id])
+    assert task.depends_on == [b.id]
+    save(ff)
+    assert load(tmp_path / "flan.toml").tasks[a.id].depends_on == [b.id]
+
+
+def test_set_dependencies_clears(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    a = _add_task_to(ff, ff.root.id, "A")
+    b = _add_task_to(ff, ff.root.id, "B", deps=[a.id])
+    set_dependencies(ff, b.id, [])
+    assert ff.tasks[b.id].depends_on == []
+
+
+def test_set_dependencies_self_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    a = _add_task_to(ff, ff.root.id, "A")
+    with pytest.raises(OperationError, match="itself"):
+        set_dependencies(ff, a.id, [a.id])
+
+
+def test_set_dependencies_unknown_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    a = _add_task_to(ff, ff.root.id, "A")
+    with pytest.raises(OperationError, match="same-file"):
+        set_dependencies(ff, a.id, [str(uuid.uuid4())])
+
+
+def test_set_dependencies_cycle_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    a = _add_task_to(ff, ff.root.id, "A")
+    b = _add_task_to(ff, ff.root.id, "B", deps=[a.id])
+
+    with pytest.raises(ValidationError, match="cycle"):
+        set_dependencies(ff, a.id, [b.id])
+    # The failed operation must not leave the file mutated.
+    assert ff.tasks[a.id].depends_on == []
+
+
+# ---------------------------------------------------------------------------
+# Update task (M5)
+# ---------------------------------------------------------------------------
+
+
+def test_update_task_replaces_all_fields(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Old")
+    ff.tasks[task.id].description = "old desc"
+    ff.tasks[task.id].target_date = date(2025, 1, 1)
+
+    updated = update_task(
+        ff,
+        task.id,
+        label="New",
+        description=None,
+        target_date=date(2025, 6, 1),
+    )
+    assert updated.label == "New"
+    assert updated.description is None  # cleared
+    assert updated.target_date == date(2025, 6, 1)
+
+
+def test_update_task_empty_label_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Old")
+    with pytest.raises(OperationError, match="empty"):
+        update_task(ff, task.id, label="", description=None, target_date=None)
+
+
+def test_update_task_unknown_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        update_task(
+            ff, str(uuid.uuid4()), label="X", description=None, target_date=None
+        )
+
+
+# ---------------------------------------------------------------------------
+# Create file (first run)
+# ---------------------------------------------------------------------------
+
+
+def test_create_file_labels_root_after_directory(tmp_path: Path) -> None:
+    project = tmp_path / "my-project"
+    project.mkdir()
+
+    ff = create_file(project)
+
+    assert ff.path == (project / "flan.toml").resolve()
+    assert (project / "flan.toml").is_file()
+    assert ff.root.label == "my-project"
+    assert ff.root.kind == NodeKind.ROOT
+    # Round-trips through load and validates.
+    loaded = load(project / "flan.toml")
+    assert loaded.root.label == "my-project"
+    assert validate(loaded) == []
+
+
+def test_create_file_custom_label(tmp_path: Path) -> None:
+    ff = create_file(tmp_path, root_label="Custom")
+    assert ff.root.label == "Custom"
+
+
+def test_create_file_refuses_when_file_exists(tmp_path: Path) -> None:
+    create_file(tmp_path)
+    with pytest.raises(OperationError, match="already exists"):
+        create_file(tmp_path)
+    # The existing file is untouched.
+    assert load(tmp_path / "flan.toml").root.label == tmp_path.name
+
+
+def test_create_file_creates_missing_directory(tmp_path: Path) -> None:
+    nested = tmp_path / "a" / "b"
+    ff = create_file(nested)
+    assert (nested / "flan.toml").is_file()
+    assert ff.root.label == "b"
