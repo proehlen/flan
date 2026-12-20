@@ -927,6 +927,75 @@ async def test_session_state_saved_on_collapse_event(
         assert folder.id not in load_session(flan_path).expanded_ids
 
 
+async def test_session_saves_gated_until_ui_ready(
+    tmp_path: Path, session_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No session writes while _ui_ready is False; saves resume once set."""
+    import flan.app as app_module
+
+    root = _root("proj")
+    folder = _virtual("F", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder])
+
+    writes: list[str] = []
+    monkeypatch.setattr(
+        app_module, "save_session", lambda *a, **k: writes.append("write")
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        assert app._ui_ready is True  # set after startup restoration
+        writes.clear()  # ignore the initial cursor-placement write
+
+        tree = app.query_one("#tree", FlanTree)
+        node = _find_node(tree, lambda v: v.id == folder.id)
+
+        app._ui_ready = False
+        node.expand()
+        await _settle(pilot)
+        assert writes == []
+
+        app._ui_ready = True
+        node.collapse()
+        await _settle(pilot)
+        assert len(writes) == 1
+
+
+async def test_startup_restoration_does_not_burst_writes(
+    tmp_path: Path, session_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reinstating session state at launch causes at most one write.
+
+    Without the _ui_ready gate, every programmatically restored expansion
+    posts an event that triggers a save — a burst of redundant writes on
+    every launch. One write (the initial cursor placement) is acceptable.
+    """
+    import flan.app as app_module
+    from flan.session import SessionState, save_session
+
+    root = _root("proj")
+    folders = [_virtual(f"F{i}", root.id) for i in range(3)]
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, *folders])
+    save_session(
+        flan_path,
+        SessionState(expanded_ids={root.id, *(f.id for f in folders)}),
+    )
+
+    writes: list[str] = []
+    monkeypatch.setattr(
+        app_module, "save_session", lambda *a, **k: writes.append("write")
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        assert app._ui_ready is True
+        assert len(writes) <= 1
+
+
 async def test_session_state_not_loaded_on_subsequent_bootstraps(
     tmp_path: Path, session_state_dir: Path
 ) -> None:

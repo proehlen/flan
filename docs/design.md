@@ -231,6 +231,10 @@ Default suggestion: `./<slugified-label>`, created if missing.
   user's project. State is saved on tree expansion/collapse and cursor
   movement, and on quit (which captures all state, including completed-task
   visibility); saving is best-effort and never blocks or crashes the app.
+  Saves are gated by a `ui_ready` flag until startup restoration has
+  finished: reinstating expanded nodes and cursor position posts tree events
+  programmatically, and without the gate those events would cause a burst of
+  redundant writes on every launch.
 
 ## Agent interface
 

@@ -230,6 +230,11 @@ class FlanApp(App):
         self._expanded_completed: set[str] = set()
         # Whether session state has been loaded from disk (one-time on bootstrap).
         self._session_loaded: bool = False
+        # Session saves are gated until startup restoration has finished:
+        # reinstating expanded nodes and cursor position posts tree events
+        # programmatically, which would otherwise cause a burst of redundant
+        # writes on every launch.
+        self._ui_ready: bool = False
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -250,10 +255,11 @@ class FlanApp(App):
 
         Called on tree expansion/collapse and cursor movement (via the
         tree event handlers below) and on quit — not on a timer, so no
-        writes happen while the user is idle. Best-effort: failures are
+        writes happen while the user is idle. No-op until ``_ui_ready``
+        is set (see ``_mark_ui_ready``). Best-effort: failures are
         silently ignored so they never disrupt the user.
         """
-        if self._flan_path is None or self.view_root is None:
+        if not self._ui_ready or self._flan_path is None or self.view_root is None:
             return
         try:
             self._capture_expansion_state()
@@ -275,6 +281,16 @@ class FlanApp(App):
             save_session(self._flan_path, state)
         except OSError:
             pass  # Best-effort: don't crash if state dir is unwritable.
+
+    def _mark_ui_ready(self) -> None:
+        """Enable session saves once startup restoration has completed.
+
+        Registered with ``call_after_refresh`` at the end of a successful
+        ``_bootstrap``. The expansion and cursor events posted while
+        reinstating session state are processed before this callback runs,
+        so their saves are skipped while ``_ui_ready`` is still False.
+        """
+        self._ui_ready = True
 
     def _bootstrap(self) -> None:
         """Discover, load, and populate the tree.
@@ -340,6 +356,10 @@ class FlanApp(App):
             ancestor = ancestor.parent
         self.call_after_refresh(tree.move_cursor, focus)
         self._show_detail(focus.data if focus.data is not None else root_view)
+
+        # Gate session saves until the restoration events posted above
+        # (node expansions, cursor placement) have been processed.
+        self.call_after_refresh(self._mark_ui_ready)
 
         for message in result.messages:
             self.notify(message, severity="warning", timeout=10)
