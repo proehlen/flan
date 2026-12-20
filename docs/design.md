@@ -228,8 +228,9 @@ Default suggestion: `./<slugified-label>`, created if missing.
   across sessions. State is stored per flan file in the XDG state directory
   (`$XDG_STATE_HOME/flan/<hash>.toml`, default `~/.local/state/flan/`),
   keyed by a hash of the absolute flan file path — no sidecar files in the
-  user's project. State is saved periodically (1s interval) and on quit;
-  saving is best-effort and never blocks or crashes the app.
+  user's project. State is saved on tree expansion/collapse and cursor
+  movement, and on quit (which captures all state, including completed-task
+  visibility); saving is best-effort and never blocks or crashes the app.
 
 ## Agent interface
 

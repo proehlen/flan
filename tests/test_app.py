@@ -878,9 +878,7 @@ async def test_session_state_saved_on_exit_and_restored_on_restart(
         tree.move_cursor(node_task)
         await _settle(pilot)
 
-        # Explicitly save while DOM is still alive (simulates action_quit).
-        app1._save_session_state()
-
+    # Expansion and cursor movement events should have triggered saves.
     from flan.session import load_session
 
     saved = load_session(flan_path)
@@ -901,6 +899,32 @@ async def test_session_state_saved_on_exit_and_restored_on_restart(
         assert tree.cursor_node is not None
         assert tree.cursor_node.data is not None
         assert tree.cursor_node.data.id == task_a.id
+
+
+async def test_session_state_saved_on_collapse_event(
+    tmp_path: Path, session_state_dir: Path
+) -> None:
+    """Collapsing a folder fires an event that saves the updated state."""
+    from flan.session import load_session
+
+    root = _root("proj")
+    folder = _virtual("F", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node = _find_node(tree, lambda v: v.id == folder.id)
+
+        node.expand()
+        await _settle(pilot)
+        assert folder.id in load_session(flan_path).expanded_ids
+
+        node.collapse()
+        await _settle(pilot)
+        assert folder.id not in load_session(flan_path).expanded_ids
 
 
 async def test_session_state_not_loaded_on_subsequent_bootstraps(

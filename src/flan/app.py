@@ -28,7 +28,8 @@ folder, or use H to cycle visibility globally.
 
 Session state (expanded folders, cursor position, completed-task visibility)
 is persisted across sessions in the XDG state directory, keyed by flan file
-path. Saved periodically and on quit; restored on next launch.
+path. Saved on tree expansion/collapse, cursor movement, and quit; restored
+on next launch.
 
 Tree navigation (vim-style, also arrow keys):
 - j / down: move cursor down       k / up: move cursor up
@@ -243,16 +244,14 @@ class FlanApp(App):
     def on_mount(self) -> None:
         self._bootstrap()
         self.set_interval(POLL_INTERVAL, self._poll_external_changes)
-        # Debounced session save: captures expansion/cursor changes shortly
-        # after they happen, so state is always current without relying on
-        # exit-time hooks (which fire after DOM teardown begins).
-        self.set_interval(1.0, self._save_session_state)
 
     def _save_session_state(self) -> None:
         """Capture current UI state and persist it for the next session.
 
-        Called periodically (debounced) and on quit. Best-effort: failures
-        are silently ignored so they never disrupt the user.
+        Called on tree expansion/collapse and cursor movement (via the
+        tree event handlers below) and on quit — not on a timer, so no
+        writes happen while the user is idle. Best-effort: failures are
+        silently ignored so they never disrupt the user.
         """
         if self._flan_path is None or self.view_root is None:
             return
@@ -485,6 +484,13 @@ class FlanApp(App):
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[ViewNode]) -> None:
         if event.node.data is not None:
             self._show_detail(event.node.data)
+        self._save_session_state()
+
+    def on_tree_node_expanded(self, event: Tree.NodeExpanded[ViewNode]) -> None:
+        self._save_session_state()
+
+    def on_tree_node_collapsed(self, event: Tree.NodeCollapsed[ViewNode]) -> None:
+        self._save_session_state()
 
     def on_tree_node_selected(self, event: Tree.NodeSelected[ViewNode]) -> None:
         if event.node.data is None:
