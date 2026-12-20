@@ -146,6 +146,12 @@ depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
 - **Merge back** (reference → inline) — reverse of split; deletes the child
   file.
 - **Move tasks/nodes within a file** — free.
+- **Delete task** — removes the task and scrubs it from `depends_on` lists.
+- **Delete folder** — removes the node and its inline subtree (tasks
+  scrubbed from `depends_on` lists). Deleting a *reference* removes only
+  the reference entry; the child file is left on disk and becomes a
+  standalone root (relinking it is future work). The root cannot be
+  deleted.
 - Any operation that moves tasks across a file boundary (split, merge-back,
   dragging a task into a reference subtree) goes through unified boundary
   validation (see *Invariants*).
