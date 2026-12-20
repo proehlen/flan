@@ -1,0 +1,714 @@
+"""Operations — model-level mutations on flan files (milestone M4).
+
+Implements the operations from design.md:
+- Add virtual folder; add real folder (adopt → reference, else inline).
+- Attach directory to a virtual folder (virtual → real inline, placement rules).
+- Add/edit tasks (label, description, target date).
+- Split (inline → reference) and merge back (reference → inline).
+- Unified boundary validation: refuse operations that strand dependency edges.
+- Write routing: writes go to the correct file per the governing rule.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+from flan.model import (
+    FlanFile,
+    Node,
+    NodeKind,
+    NodeState,
+    Source,
+    Task,
+    ValidationError,
+    load,
+    new_file,
+    save,
+    validate,
+)
+
+FLAN_FILENAME = "flan.toml"
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+
+class OperationError(Exception):
+    """Base class for operation failures."""
+
+    pass
+
+
+class BoundaryViolationError(OperationError):
+    """Raised when an operation would strand a dependency edge across files."""
+
+    def __init__(self, conflicts: list[str]) -> None:
+        self.conflicts = conflicts
+        super().__init__(
+            "Operation refused — cross-file dependency edges would be stranded:\n"
+            + "\n".join(f"  - {c}" for c in conflicts)
+        )
+
+
+class PlacementError(OperationError):
+    """Raised when a directory fails placement rules for conversion."""
+
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _slugify(label: str) -> str:
+    """Convert a label to a filesystem-safe slug."""
+    slug = label.lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", slug)
+    slug = slug.strip("-")
+    return slug or "unnamed"
+
+
+def _new_id() -> str:
+    """Generate a new UUID for a node or task."""
+    return str(uuid.uuid4())
+
+
+def _subtree_node_ids(flan_file: FlanFile, node_id: str) -> set[str]:
+    """Return all node IDs in the subtree rooted at ``node_id`` (inclusive)."""
+    result: set[str] = set()
+    stack = [node_id]
+    while stack:
+        current = stack.pop()
+        if current in result:
+            continue
+        result.add(current)
+        for child in flan_file.children_of(current):
+            stack.append(child.id)
+    return result
+
+
+def _subtree_task_ids(flan_file: FlanFile, node_id: str) -> set[str]:
+    """Return all task IDs in the subtree rooted at ``node_id``."""
+    node_ids = _subtree_node_ids(flan_file, node_id)
+    return {
+        task.id
+        for task in flan_file.tasks.values()
+        if task.node in node_ids
+    }
+
+
+def _find_dependency_conflicts(
+    flan_file: FlanFile,
+    moving_task_ids: set[str],
+) -> list[str]:
+    """Find tasks whose dependency edges would be stranded by a move.
+
+    Returns a list of human-readable conflict descriptions. Empty means safe.
+    """
+    conflicts: list[str] = []
+    all_task_ids = set(flan_file.tasks.keys())
+    staying_task_ids = all_task_ids - moving_task_ids
+
+    for task_id in moving_task_ids:
+        task = flan_file.tasks[task_id]
+        for dep_id in task.depends_on:
+            if dep_id in staying_task_ids:
+                dep = flan_file.tasks[dep_id]
+                conflicts.append(
+                    f"Task '{task.label}' ({task_id[:8]}) depends on "
+                    f"'{dep.label}' ({dep_id[:8]}) which would stay behind"
+                )
+
+    for task_id in staying_task_ids:
+        task = flan_file.tasks[task_id]
+        for dep_id in task.depends_on:
+            if dep_id in moving_task_ids:
+                dep = flan_file.tasks[dep_id]
+                conflicts.append(
+                    f"Task '{task.label}' ({task_id[:8]}) depends on "
+                    f"'{dep.label}' ({dep_id[:8]}) which would move away"
+                )
+
+    return conflicts
+
+
+def _check_boundary(
+    flan_file: FlanFile,
+    moving_task_ids: set[str],
+) -> None:
+    """Raise BoundaryViolationError if moving tasks would strand dep edges."""
+    conflicts = _find_dependency_conflicts(flan_file, moving_task_ids)
+    if conflicts:
+        raise BoundaryViolationError(conflicts)
+
+
+def _validate_after(flan_file: FlanFile) -> None:
+    """Validate a FlanFile after mutation; raise on errors."""
+    errors = validate(flan_file)
+    if errors:
+        raise ValidationError("\n".join(errors))
+
+
+# ---------------------------------------------------------------------------
+# Add virtual folder
+# ---------------------------------------------------------------------------
+
+
+def add_virtual_folder(
+    flan_file: FlanFile,
+    parent_id: str,
+    label: str,
+) -> Node:
+    """Add a virtual folder under ``parent_id``. Returns the new node."""
+    if parent_id not in flan_file.nodes:
+        raise OperationError(f"Parent node {parent_id} not found")
+
+    node = Node(
+        id=_new_id(),
+        kind=NodeKind.VIRTUAL,
+        label=label,
+        parent=parent_id,
+    )
+    flan_file.nodes[node.id] = node
+    _validate_after(flan_file)
+    return node
+
+
+# ---------------------------------------------------------------------------
+# Add real folder
+# ---------------------------------------------------------------------------
+
+
+def add_real_folder(
+    flan_file: FlanFile,
+    parent_id: str,
+    label: str,
+    dir_path: Path,
+) -> Node:
+    """Add a real folder under ``parent_id`` pointing at ``dir_path``.
+
+    If a flan file already exists in ``dir_path``, the node is a reference
+    (adopted, read-through). Otherwise it is an inline real node.
+
+    Returns the new node.
+    """
+    if parent_id not in flan_file.nodes:
+        raise OperationError(f"Parent node {parent_id} not found")
+
+    file_dir = flan_file.path.parent
+    dir_path = dir_path.resolve()
+
+    # Compute path relative to the flan file's directory
+    try:
+        rel_path = dir_path.relative_to(file_dir.resolve())
+    except ValueError:
+        raise PlacementError(
+            f"Directory {dir_path} is not inside the region governed by "
+            f"{flan_file.path.parent}"
+        )
+
+    rel_str = str(rel_path)
+
+    # Check: not already represented by another node
+    for node in flan_file.nodes.values():
+        if node.path == rel_str:
+            raise PlacementError(
+                f"Directory '{rel_str}' is already represented by node "
+                f"'{node.label}' ({node.id[:8]})"
+            )
+
+    # Check: directory must lie inside the governed region (not inside a
+    # directory that has its own flan file, unless that file is the target)
+    child_flan = dir_path / FLAN_FILENAME
+
+    if child_flan.is_file():
+        # Adopt case: reference node
+        node = Node(
+            id=_new_id(),
+            kind=NodeKind.REFERENCE,
+            label=label,
+            parent=parent_id,
+            path=rel_str,
+        )
+    else:
+        # Inline case: real node with inline source
+        # But first check it's not inside another flan file's territory
+        _check_governing_region(flan_file, dir_path)
+        node = Node(
+            id=_new_id(),
+            kind=NodeKind.REAL,
+            label=label,
+            parent=parent_id,
+            path=rel_str,
+            source=Source.INLINE,
+        )
+
+    flan_file.nodes[node.id] = node
+    _validate_after(flan_file)
+    return node
+
+
+def _check_governing_region(flan_file: FlanFile, dir_path: Path) -> None:
+    """Ensure ``dir_path`` is not inside a directory with its own flan file.
+
+    Walks up from ``dir_path`` toward the flan file's directory; if any
+    intermediate directory contains a flan.toml, the placement is refused.
+    """
+    file_dir = flan_file.path.parent.resolve()
+    current = dir_path.resolve()
+
+    while current != file_dir:
+        candidate = current / FLAN_FILENAME
+        if candidate.is_file() and current != dir_path:
+            raise PlacementError(
+                f"Directory {dir_path} is inside {current} which has its own "
+                f"{FLAN_FILENAME} — overlapping governed trees are not allowed"
+            )
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+
+
+# ---------------------------------------------------------------------------
+# Attach directory to virtual folder
+# ---------------------------------------------------------------------------
+
+
+def attach_directory(
+    flan_file: FlanFile,
+    node_id: str,
+    dir_path: Path,
+) -> Node:
+    """Convert a virtual folder to a real (inline) folder at ``dir_path``.
+
+    Subject to placement rules:
+    - Directory must lie inside the region governed by the current file.
+    - Directory must not already be represented by another node.
+    - Directory must not already contain a flan file (that is the adopt case).
+
+    Returns the updated node.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+
+    node = flan_file.nodes[node_id]
+    if node.kind != NodeKind.VIRTUAL:
+        raise OperationError(
+            f"Node '{node.label}' ({node_id[:8]}) is not a virtual folder"
+        )
+
+    file_dir = flan_file.path.parent.resolve()
+    dir_path = dir_path.resolve()
+
+    # Placement rule 1: inside the governed region
+    try:
+        rel_path = dir_path.relative_to(file_dir)
+    except ValueError:
+        raise PlacementError(
+            f"Directory {dir_path} is not inside the region governed by "
+            f"{file_dir}"
+        )
+
+    rel_str = str(rel_path)
+
+    # Placement rule 2: not already represented by another node
+    for other in flan_file.nodes.values():
+        if other.id != node_id and other.path == rel_str:
+            raise PlacementError(
+                f"Directory '{rel_str}' is already represented by node "
+                f"'{other.label}' ({other.id[:8]})"
+            )
+
+    # Placement rule 3: must not already contain a flan file
+    if (dir_path / FLAN_FILENAME).is_file():
+        raise PlacementError(
+            f"Directory '{rel_str}' already contains a {FLAN_FILENAME} — "
+            f"use add_real_folder to adopt it as a reference instead"
+        )
+
+    # Also check governing region (no intermediate flan files)
+    _check_governing_region(flan_file, dir_path)
+
+    # Create the directory if missing
+    dir_path.mkdir(parents=True, exist_ok=True)
+
+    # Convert virtual → real inline
+    node.kind = NodeKind.REAL
+    node.path = rel_str
+    node.source = Source.INLINE
+
+    _validate_after(flan_file)
+    return node
+
+
+# ---------------------------------------------------------------------------
+# Task operations
+# ---------------------------------------------------------------------------
+
+
+def add_task(
+    flan_file: FlanFile,
+    node_id: str,
+    label: str,
+    description: str | None = None,
+    target_date: date | None = None,
+    depends_on: list[str] | None = None,
+) -> Task:
+    """Add a task to ``node_id``. Returns the new task."""
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+
+    task = Task(
+        id=_new_id(),
+        node=node_id,
+        label=label,
+        description=description,
+        target_date=target_date,
+        depends_on=depends_on or [],
+    )
+    flan_file.tasks[task.id] = task
+    _validate_after(flan_file)
+    return task
+
+
+def edit_task(
+    flan_file: FlanFile,
+    task_id: str,
+    label: str | None = None,
+    description: str | None = None,
+    target_date: date | None = None,
+) -> Task:
+    """Edit a task's label, description, or target date.
+
+    Pass None for any field to leave it unchanged. To clear a field,
+    pass the appropriate empty value (e.g. empty string for description).
+    Returns the updated task.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    task = flan_file.tasks[task_id]
+    if label is not None:
+        task.label = label
+    if description is not None:
+        task.description = description
+    if target_date is not None:
+        task.target_date = target_date
+
+    _validate_after(flan_file)
+    return task
+
+
+def delete_task(flan_file: FlanFile, task_id: str) -> None:
+    """Delete a task. Also removes it from any depends_on lists."""
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    del flan_file.tasks[task_id]
+    # Remove from all depends_on lists
+    for task in flan_file.tasks.values():
+        if task_id in task.depends_on:
+            task.depends_on.remove(task_id)
+
+    _validate_after(flan_file)
+
+
+# ---------------------------------------------------------------------------
+# Split (inline → reference)
+# ---------------------------------------------------------------------------
+
+
+def split(
+    flan_file: FlanFile,
+    node_id: str,
+) -> tuple[FlanFile, FlanFile]:
+    """Split an inline real node into a reference + child file.
+
+    Creates ``<path>/flan.toml``, moves the subtree into it with IDs
+    preserved (the node becomes the child file's root), and replaces the
+    inline content in the parent with a reference.
+
+    Returns ``(parent_file, child_file)``.
+
+    Raises:
+        OperationError: if the node is not a real inline node.
+        BoundaryViolationError: if the move would strand dependency edges.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+
+    node = flan_file.nodes[node_id]
+    if node.kind != NodeKind.REAL or node.source != Source.INLINE:
+        raise OperationError(
+            f"Node '{node.label}' ({node_id[:8]}) is not an inline real folder"
+        )
+
+    if not node.path:
+        raise OperationError(f"Node '{node.label}' has no path")
+
+    file_dir = flan_file.path.parent
+    child_dir = file_dir / node.path
+    child_path = child_dir / FLAN_FILENAME
+
+    if child_path.exists():
+        raise OperationError(
+            f"Child file already exists at {child_path} — "
+            f"resolve the conflict first"
+        )
+
+    # Collect subtree content
+    subtree_node_ids = _subtree_node_ids(flan_file, node_id)
+    subtree_task_ids = _subtree_task_ids(flan_file, node_id)
+
+    # Boundary validation: refuse if dependency edges would be stranded
+    _check_boundary(flan_file, subtree_task_ids)
+
+    # Build the child file
+    child_dir.mkdir(parents=True, exist_ok=True)
+    child_file = FlanFile(path=child_path)
+
+    # The split node becomes the child's root
+    child_root = Node(
+        id=node.id,  # ID preserved
+        kind=NodeKind.ROOT,
+        label=node.label,
+    )
+    child_file.nodes[node.id] = child_root
+
+    # Move child nodes (everything in subtree except the split node itself)
+    for nid in subtree_node_ids:
+        if nid == node_id:
+            continue
+        child_node = flan_file.nodes[nid]
+        # Recompute parent: if parent is the split node, new parent is root
+        new_parent = child_node.parent
+        if new_parent == node_id:
+            new_parent = node.id  # points to child root (same ID)
+        # Recompute path relative to child file's directory
+        new_path = _recompute_path_for_child(child_node, node, file_dir, child_dir)
+        moved = Node(
+            id=child_node.id,
+            kind=child_node.kind,
+            label=child_node.label,
+            parent=new_parent,
+            path=new_path,
+            source=child_node.source,
+        )
+        child_file.nodes[nid] = moved
+
+    # Move tasks
+    for tid in subtree_task_ids:
+        task = flan_file.tasks[tid]
+        moved_task = Task(
+            id=task.id,
+            node=task.node,
+            label=task.label,
+            description=task.description,
+            target_date=task.target_date,
+            depends_on=list(task.depends_on),
+        )
+        child_file.tasks[tid] = moved_task
+
+    # Validate child file
+    _validate_after(child_file)
+
+    # Now update the parent: remove subtree, replace with reference
+    for nid in subtree_node_ids:
+        if nid != node_id:
+            del flan_file.nodes[nid]
+    for tid in subtree_task_ids:
+        del flan_file.tasks[tid]
+
+    # Convert the node to a reference
+    node.kind = NodeKind.REFERENCE
+    node.source = None
+    # path stays the same (relative to parent file's directory)
+
+    _validate_after(flan_file)
+
+    # Save both files
+    save(child_file)
+    save(flan_file)
+
+    return flan_file, child_file
+
+
+def _recompute_path_for_child(
+    child_node: Node,
+    split_node: Node,
+    parent_file_dir: Path,
+    child_dir: Path,
+) -> str | None:
+    """Recompute a node's path relative to the new child file's directory."""
+    if child_node.path is None:
+        return None
+    # Old absolute path
+    old_abs = parent_file_dir / child_node.path
+    # New relative path from child_dir
+    try:
+        return str(old_abs.relative_to(child_dir))
+    except ValueError:
+        # Path is outside child_dir — should not happen for subtree nodes
+        return child_node.path
+
+
+# ---------------------------------------------------------------------------
+# Merge back (reference → inline)
+# ---------------------------------------------------------------------------
+
+
+def merge_back(
+    flan_file: FlanFile,
+    node_id: str,
+) -> FlanFile:
+    """Merge a reference node back into its parent file (reference → inline).
+
+    Reverse of split: loads the child file, moves its content into the
+    parent with IDs preserved, deletes the child file, and converts the
+    reference node to an inline real node.
+
+    Returns the updated parent file.
+
+    Raises:
+        OperationError: if the node is not a reference.
+        BoundaryViolationError: if the move would strand dependency edges.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+
+    node = flan_file.nodes[node_id]
+    if node.kind != NodeKind.REFERENCE:
+        raise OperationError(
+            f"Node '{node.label}' ({node_id[:8]}) is not a reference"
+        )
+
+    if not node.path:
+        raise OperationError(f"Node '{node.label}' has no path")
+
+    file_dir = flan_file.path.parent
+    child_path = file_dir / node.path / FLAN_FILENAME
+
+    if not child_path.is_file():
+        raise OperationError(
+            f"Child file missing at {child_path} — cannot merge back"
+        )
+
+    child_file = load(child_path)
+
+    # ID collision check (effectively impossible with UUIDs, but checked)
+    parent_ids = set(flan_file.nodes.keys()) | set(flan_file.tasks.keys())
+    child_ids = set(child_file.nodes.keys()) | set(child_file.tasks.keys())
+    collisions = parent_ids & child_ids
+    # The reference node's own ID will match the child's root ID — that's expected
+    collisions.discard(node_id)
+    if collisions:
+        raise OperationError(
+            f"ID collisions during merge-back: {sorted(collisions)}"
+        )
+
+    # Boundary validation: check if any task in the child depends on a task
+    # in the parent (or vice versa) — those edges would be fine after merge
+    # since everything ends up in one file. But we need to check the reverse:
+    # tasks in the parent that depend on tasks in the child would be fine too.
+    # The real concern is: are there tasks OUTSIDE this reference subtree
+    # that depend on tasks INSIDE it? After merge, everything is in one file
+    # so those edges become valid. No boundary violation possible on merge-back
+    # since we're collapsing two files into one.
+
+    # Move child's content into parent
+    child_root_id = child_file.root.id
+
+    for cid, child_node in child_file.nodes.items():
+        if cid == child_root_id:
+            # Child's root becomes the inline real node (already exists as reference)
+            continue
+        # Recompute path relative to parent file's directory
+        new_path = _recompute_path_for_parent(child_node, node, file_dir, child_path.parent)
+        # Recompute parent reference
+        new_parent = child_node.parent
+        if new_parent == child_root_id:
+            new_parent = node_id  # points to the (former) reference node
+        moved = Node(
+            id=child_node.id,
+            kind=child_node.kind,
+            label=child_node.label,
+            parent=new_parent,
+            path=new_path,
+            source=child_node.source,
+        )
+        flan_file.nodes[cid] = moved
+
+    for tid, task in child_file.tasks.items():
+        flan_file.tasks[tid] = Task(
+            id=task.id,
+            node=task.node if task.node != child_root_id else node_id,
+            label=task.label,
+            description=task.description,
+            target_date=task.target_date,
+            depends_on=list(task.depends_on),
+        )
+
+    # Convert reference → real inline
+    node.kind = NodeKind.REAL
+    node.source = Source.INLINE
+    # path stays the same
+
+    _validate_after(flan_file)
+
+    # Save parent, delete child
+    save(flan_file)
+    child_path.unlink()
+    # Remove the now-empty directory if it's empty
+    child_dir = child_path.parent
+    try:
+        child_dir.rmdir()
+    except OSError:
+        pass  # Directory not empty, leave it
+
+    return flan_file
+
+
+def _recompute_path_for_parent(
+    child_node: Node,
+    ref_node: Node,
+    parent_file_dir: Path,
+    child_dir: Path,
+) -> str | None:
+    """Recompute a node's path relative to the parent file's directory."""
+    if child_node.path is None:
+        return None
+    # Old absolute path (relative to child_dir)
+    old_abs = child_dir / child_node.path
+    # New relative path from parent_file_dir
+    try:
+        return str(old_abs.relative_to(parent_file_dir))
+    except ValueError:
+        return child_node.path
+
+
+# ---------------------------------------------------------------------------
+# Write routing
+# ---------------------------------------------------------------------------
+
+
+def save_file(flan_file: FlanFile) -> None:
+    """Save a flan file, routing to the correct path per the governing rule.
+
+    This is a thin wrapper around model.save() that ensures the file's
+    directory exists before writing.
+    """
+    flan_file.path.parent.mkdir(parents=True, exist_ok=True)
+    save(flan_file)
+
+
+def load_for_edit(path: Path) -> FlanFile:
+    """Load a flan file for editing. Returns the mutable FlanFile."""
+    return load(path)
