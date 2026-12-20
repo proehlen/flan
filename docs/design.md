@@ -223,6 +223,13 @@ Default suggestion: `./<slugified-label>`, created if missing.
   cycles global visibility through three states: default (last 5 per folder),
   hidden (no completed tasks shown), and all (every completed task shown
   everywhere).
+- **Session state persistence:** the TUI remembers which folders were
+  expanded, the cursor position, and completed-task visibility settings
+  across sessions. State is stored per flan file in the XDG state directory
+  (`$XDG_STATE_HOME/flan/<hash>.toml`, default `~/.local/state/flan/`),
+  keyed by a hash of the absolute flan file path — no sidecar files in the
+  user's project. State is saved periodically (1s interval) and on quit;
+  saving is best-effort and never blocks or crashes the app.
 
 ## Agent interface
 

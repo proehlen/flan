@@ -26,6 +26,10 @@ completed tasks are shown per folder; a "show more" node appears when more
 are hidden. Press Enter on that node to expand all completed tasks in that
 folder, or use H to cycle visibility globally.
 
+Session state (expanded folders, cursor position, completed-task visibility)
+is persisted across sessions in the XDG state directory, keyed by flan file
+path. Saved periodically and on quit; restored on next launch.
+
 Tree navigation (vim-style, also arrow keys):
 - j / down: move cursor down       k / up: move cursor up
 - h / left: collapse folder, or move to parent if already collapsed
@@ -90,6 +94,7 @@ from flan.operations import (
     split,
     update_task,
 )
+from flan.session import SessionState, load_session, save_session
 from flan.view import (
     BOUNDARY_MARKER,
     COMPLETE_MARKER,
@@ -222,6 +227,8 @@ class FlanApp(App):
         # Completed task visibility: hidden entirely, or per-folder expanded.
         self._hide_completed: bool = False
         self._expanded_completed: set[str] = set()
+        # Whether session state has been loaded from disk (one-time on bootstrap).
+        self._session_loaded: bool = False
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -236,6 +243,39 @@ class FlanApp(App):
     def on_mount(self) -> None:
         self._bootstrap()
         self.set_interval(POLL_INTERVAL, self._poll_external_changes)
+        # Debounced session save: captures expansion/cursor changes shortly
+        # after they happen, so state is always current without relying on
+        # exit-time hooks (which fire after DOM teardown begins).
+        self.set_interval(1.0, self._save_session_state)
+
+    def _save_session_state(self) -> None:
+        """Capture current UI state and persist it for the next session.
+
+        Called periodically (debounced) and on quit. Best-effort: failures
+        are silently ignored so they never disrupt the user.
+        """
+        if self._flan_path is None or self.view_root is None:
+            return
+        try:
+            self._capture_expansion_state()
+            tree = self.query_one("#tree", FlanTree)
+            cursor_id = (
+                tree.cursor_node.data.id
+                if tree.cursor_node is not None and tree.cursor_node.data is not None
+                else None
+            )
+        except Exception:
+            return  # DOM unavailable; skip this save cycle.
+        state = SessionState(
+            expanded_ids=self._expanded_ids,
+            cursor_id=cursor_id,
+            hide_completed=self._hide_completed,
+            expanded_completed=self._expanded_completed,
+        )
+        try:
+            save_session(self._flan_path, state)
+        except OSError:
+            pass  # Best-effort: don't crash if state dir is unwritable.
 
     def _bootstrap(self) -> None:
         """Discover, load, and populate the tree.
@@ -256,6 +296,17 @@ class FlanApp(App):
 
         self._no_file = False
         self._flan_path = result.flan_file.path
+
+        # Load persisted session state on first bootstrap only.
+        if not self._session_loaded:
+            self._session_loaded = True
+            session = load_session(self._flan_path)
+            self._expanded_ids = session.expanded_ids
+            self._hide_completed = session.hide_completed
+            self._expanded_completed = session.expanded_completed
+        else:
+            session = None
+
         self.view_root = build_view(
             result.flan_file,
             hide_completed=self._hide_completed,
@@ -270,17 +321,26 @@ class FlanApp(App):
         self._populate(tree.root, root_view)
         tree.root.expand()
 
-        # Focus the node matched by discovery (M2). Ancestors are expanded
-        # now so the node is visible at first render; the cursor move is
-        # deferred until line numbers are assigned (after first refresh).
-        matched = self._index.get(result.matched_node.id)
-        if matched is not None:
-            ancestor = matched.parent
-            while ancestor is not None:
-                ancestor.expand()
-                ancestor = ancestor.parent
-            self.call_after_refresh(tree.move_cursor, matched)
-        self._show_detail(matched.data if matched is not None else root_view)
+        # Restore expanded nodes from session state (first bootstrap) or
+        # from the in-memory set (subsequent reloads).
+        self._restore_expansion_state()
+
+        # Determine focus: session cursor > discovery match > root.
+        focus = None
+        if session is not None and session.cursor_id is not None:
+            focus = self._index.get(session.cursor_id)
+        if focus is None:
+            focus = self._index.get(result.matched_node.id)
+        if focus is None:
+            focus = tree.root
+
+        # Expand ancestors so the focus node is visible.
+        ancestor = focus.parent
+        while ancestor is not None:
+            ancestor.expand()
+            ancestor = ancestor.parent
+        self.call_after_refresh(tree.move_cursor, focus)
+        self._show_detail(focus.data if focus.data is not None else root_view)
 
         for message in result.messages:
             self.notify(message, severity="warning", timeout=10)
@@ -1345,6 +1405,7 @@ class FlanApp(App):
         # Ignore while a modal is open (e.g. "q" typed with a button focused).
         if isinstance(self.screen, ModalScreen):
             return
+        self._save_session_state()
         self.exit()
 
 

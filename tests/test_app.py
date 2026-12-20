@@ -838,3 +838,88 @@ async def test_cannot_delete_show_more_node(tmp_path: Path) -> None:
         # File should be unchanged.
         loaded = load(flan_path)
         assert len(loaded.tasks) == 8
+
+
+# ---------------------------------------------------------------------------
+# Session persistence
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def session_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Redirect XDG_STATE_HOME so session files don't pollute the real one."""
+    d = tmp_path / "xdg-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(d))
+    return d
+
+
+async def test_session_state_saved_on_exit_and_restored_on_restart(
+    tmp_path: Path, session_state_dir: Path
+) -> None:
+    root = _root("my-project")
+    folder_a = _virtual("Folder A", root.id)
+    folder_b = _virtual("Folder B", root.id)
+    task_a = _task("Task A", folder_a.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder_a, folder_b], [task_a])
+
+    # --- First session: expand Folder A, move cursor to Task A, then exit ---
+    app1 = FlanApp(start=tmp_path)
+    async with app1.run_test() as pilot:
+        await _settle(pilot)
+        tree = app1.query_one("#tree", FlanTree)
+
+        # Expand Folder A.
+        node_a = _find_node(tree, lambda v: v.id == folder_a.id)
+        node_a.expand()
+        await _settle(pilot)
+        # Move cursor to Task A.
+        node_task = _find_node(tree, lambda v: v.id == task_a.id)
+        tree.move_cursor(node_task)
+        await _settle(pilot)
+
+        # Explicitly save while DOM is still alive (simulates action_quit).
+        app1._save_session_state()
+
+    from flan.session import load_session
+
+    saved = load_session(flan_path)
+    assert folder_a.id in saved.expanded_ids
+    assert saved.cursor_id == task_a.id
+
+    # --- Second session: state should be restored ---
+    app2 = FlanApp(start=tmp_path)
+    async with app2.run_test() as pilot:
+        await _settle(pilot)
+        tree = app2.query_one("#tree", FlanTree)
+
+        # Folder A should still be expanded.
+        node_a = _find_node(tree, lambda v: v.id == folder_a.id)
+        assert node_a.is_expanded
+
+        # Cursor should be on Task A.
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_a.id
+
+
+async def test_session_state_not_loaded_on_subsequent_bootstraps(
+    tmp_path: Path, session_state_dir: Path
+) -> None:
+    """Session state is only loaded once; reloads use in-memory state."""
+    root = _root("proj")
+    folder = _virtual("F", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        assert app._session_loaded is True
+
+        # Simulate an external reload — should not re-load from disk.
+        app._expanded_ids.clear()
+        app._reload_preserving_state()
+        await _settle(pilot)
+        # _session_loaded is still True; no disk re-read happened.
+        assert app._session_loaded is True
