@@ -193,7 +193,7 @@ def test_implement_unknown_id(project: Path, capsys: pytest.CaptureFixture) -> N
     assert all(t.status == TaskStatus.NEW for t in loaded.tasks.values())
 
 
-def test_restart_clears_status_and_commit(
+def test_restart_preserves_status_and_commit(
     project: Path, capsys: pytest.CaptureFixture
 ) -> None:
     ff = load(project / "flan.toml")
@@ -207,7 +207,7 @@ def test_restart_clears_status_and_commit(
     loaded = load(project / "flan.toml")
     updated = loaded.tasks[task.id]
     assert updated.status == TaskStatus.NEW
-    assert updated.commit is None
+    assert updated.commit == "abc123"
 
 
 def test_no_cli_path_to_complete(project: Path) -> None:

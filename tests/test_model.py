@@ -666,25 +666,6 @@ def test_status_changed_at_absent_when_none(tmp_path: Path, sample_flan_file: Fl
     assert "status_changed_at" not in content
 
 
-def test_validate_commit_on_new_task_refused(
-    tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str
-) -> None:
-    task = sample_flan_file.tasks[sample_task_id]
-    task.commit = "abc123"  # status still NEW
-    errors = validate(sample_flan_file)
-    assert any("commit" in e and sample_task_id in e for e in errors)
-
-
-def test_load_raises_on_commit_with_new_status(
-    tmp_path: Path, sample_flan_file: FlanFile, sample_task_id: str
-) -> None:
-    task = sample_flan_file.tasks[sample_task_id]
-    task.commit = "abc123"
-    save(sample_flan_file)
-    with pytest.raises(ValidationError, match="commit"):
-        load(sample_flan_file.path)
-
-
 # ---------------------------------------------------------------------------
 # TOML string escaping
 # ---------------------------------------------------------------------------
