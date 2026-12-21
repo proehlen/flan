@@ -121,7 +121,9 @@ from flan.view import (
     CONFLICT_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
+    REAL_MARKER,
     SHOW_MORE_MARKER,
+    VIRTUAL_MARKER,
     ViewNode,
     build_view,
 )
@@ -517,15 +519,20 @@ class FlanApp(App):
             self._populate(child_node, child)
 
     def _label_for(self, view: ViewNode) -> Text:
-        """Build the tree label: cut marker, boundary marker, label, status, state."""
+        """Build the tree label: cut marker, folder-type icon, label, status, state."""
         parts: list[tuple[str, str]] = []
         if view.is_show_more:
             parts.append((view.label, "dim italic"))
             return Text.assemble(*parts)
         if self._cut_item is not None and view.id == self._cut_item.item_id:
             parts.append((f"{CUT_MARKER} ", "yellow"))
-        if view.boundary:
-            parts.append((f"{BOUNDARY_MARKER} ", "cyan"))
+        if not view.is_task and view.node is not None:
+            if view.boundary:
+                parts.append((f"{BOUNDARY_MARKER} ", "cyan"))
+            elif view.node.kind == NodeKind.VIRTUAL:
+                parts.append((f"{VIRTUAL_MARKER} ", "dim"))
+            elif view.node.kind == NodeKind.REAL:
+                parts.append((f"{REAL_MARKER} ", ""))
         label_style = "" if view.is_task else "bold"
         task = view.task if view.is_task else None
         if task is not None and task.status == TaskStatus.COMPLETE:
