@@ -277,7 +277,8 @@ def test_implemented_tasks_sort_first_completed_last(tmp_path: Path) -> None:
     view = build_view(load(tmp_path / "flan.toml"))
 
     labels = [c.label for c in view.children]
-    # Implemented tasks first (in file order), then new tasks, then completed.
+    # Implemented tasks first (in file order), then new tasks (alphabetical),
+    # then completed.
     assert labels == [
         "Implemented task",
         "Implemented task 2",
@@ -286,6 +287,26 @@ def test_implemented_tasks_sort_first_completed_last(tmp_path: Path) -> None:
         "Done task",
         "Done task 2",
     ]
+
+
+def test_new_tasks_sorted_alphabetically(tmp_path: Path) -> None:
+    """New tasks sort alphabetically by label, case-insensitive."""
+    root = _root("parent")
+    task_zebra = _task("Zebra", root.id, status=TaskStatus.NEW)
+    task_apple = _task("apple", root.id, status=TaskStatus.NEW)
+    task_banana = _task("Banana", root.id, status=TaskStatus.NEW)
+    task_cherry = _task("cherry", root.id, status=TaskStatus.NEW)
+    # Written in non-alphabetical order to prove sorting happens.
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root],
+        [task_zebra, task_apple, task_banana, task_cherry],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    labels = [c.label for c in view.children]
+    assert labels == ["apple", "Banana", "cherry", "Zebra"]
 
 
 def test_completed_tasks_limited_to_five_by_default(tmp_path: Path) -> None:
