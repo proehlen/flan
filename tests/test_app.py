@@ -18,7 +18,9 @@ from flan.view import (
     CONFLICT_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
+    REAL_MARKER,
     SHOW_MORE_MARKER,
+    VIRTUAL_MARKER,
     ViewNode,
 )
 
@@ -120,7 +122,7 @@ async def test_tree_renders_hierarchy_with_task_labels(tmp_path: Path) -> None:
         tree = app.query_one("#tree", Tree)
         labels = _tree_labels(tree)
         assert "my-project" in labels
-        assert "Someday" in labels
+        assert any("Someday" in l for l in labels)
         assert "Root task" in labels
         assert "Someday task" in labels
 
@@ -187,6 +189,52 @@ async def test_reference_subtree_renders_read_through_with_boundary_marker(
         ref_node = _find_node(tree, lambda v: v.boundary)
         assert ref_node.data is not None
         assert ref_node.data.label == "Child Root"
+
+
+async def test_virtual_folder_renders_with_icon(tmp_path: Path) -> None:
+    root = _root("parent")
+    virt = _virtual("Someday", root.id)
+    _write_flan(tmp_path / "flan.toml", [root, virt])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        virtual_labels = [l for l in labels if VIRTUAL_MARKER in l]
+        assert len(virtual_labels) == 1
+        assert "Someday" in virtual_labels[0]
+
+
+async def test_real_inline_folder_renders_with_icon(tmp_path: Path) -> None:
+    root = _root("parent")
+    real = _real("Website", root.id, "website")
+    _write_flan(tmp_path / "flan.toml", [root, real])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        real_labels = [l for l in labels if REAL_MARKER in l]
+        assert len(real_labels) == 1
+        assert "Website" in real_labels[0]
+
+
+async def test_root_folder_has_no_type_icon(tmp_path: Path) -> None:
+    root = _root("parent")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        # Root label should not have any folder-type icon
+        root_label = next(l for l in labels if "parent" in l)
+        assert VIRTUAL_MARKER not in root_label
+        assert REAL_MARKER not in root_label
+        assert BOUNDARY_MARKER not in root_label
 
 
 async def test_missing_reference_renders_state_visibly(tmp_path: Path) -> None:

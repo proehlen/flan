@@ -229,6 +229,14 @@ Default suggestion: `./<slugified-label>`, created if missing.
   loaded from their child files; edits write through to the child file.
 - **File boundaries are visible:** reference subtrees carry a marker, and the
   dependency picker only ever offers tasks from the same file.
+- **Folder type icons:** each folder kind renders with a distinct icon so
+  types are distinguishable at a glance:
+  | Icon | Node kind | Meaning |
+  |------|-----------|---------|
+  | `◇` (dim) | Virtual | Pure logical grouping, no filesystem path |
+  | `📁` | Real (inline) | Backed by a directory, content in parent file |
+  | `📄` (cyan) | Reference | Backed by a directory with its own `flan.toml` |
+  | *(none)* | Root | Top-level container |
 - The tree view stays clean of IDs; short IDs live in the detail panel and in
   messages.
 - **Vim-style tree navigation:** `h`/`j`/`k`/`l` (and arrow keys) navigate the

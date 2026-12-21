@@ -287,7 +287,7 @@ async def test_add_virtual_folder_via_ui(tmp_path: Path) -> None:
         await _fill_prompt(pilot, app, "Someday")
 
         tree = app.query_one("#tree", Tree)
-        assert "Someday" in _tree_labels(tree)
+        assert any("Someday" in l for l in _tree_labels(tree))
         saved = load(tmp_path / "flan.toml")
         node = next(n for n in saved.nodes.values() if n.label == "Someday")
         assert node.kind == NodeKind.VIRTUAL

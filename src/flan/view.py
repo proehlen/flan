@@ -30,6 +30,8 @@ COMPLETED_TASK_LIMIT = 5
 
 # Display markers (constants so the UI and tests agree on them).
 BOUNDARY_MARKER = "📄"  # root of a reference subtree (file boundary)
+VIRTUAL_MARKER = "◇"  # virtual folder (no filesystem path)
+REAL_MARKER = "📁"  # real folder with inline content (no child flan file)
 CONFLICT_MARKER = "⚠ conflict"  # inline content + child file present
 MISSING_MARKER = "⚠ missing"  # reference whose child file is missing
 IMPLEMENTED_MARKER = "⚒"  # task implemented; short commit hash follows
