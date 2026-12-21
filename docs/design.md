@@ -250,6 +250,17 @@ Default suggestion: `./<slugified-label>`, created if missing.
   Single-clicking the ▶/▼ toggle icon toggles immediately. This avoids the
   friction of folders expanding/collapsing when the user only meant to select
   them for another operation (edit, cut, paste, etc.).
+- **Open folder in terminal:** pressing `o` on a real folder (inline 📁 or
+  reference 📄) or the root node opens the user's default terminal emulator
+  in that folder's filesystem directory. Single-clicking directly on the
+  📁/📄 icon does the same. Virtual folders (◇) have no filesystem path and
+  are rejected. Terminal detection order: `$TERMINAL` environment variable,
+  then common emulators on `$PATH` (kitty, alacritty, wezterm, gnome-terminal,
+  konsole, etc.), then `x-terminal-emulator` (Debian alternatives), then
+  `xterm` as a last resort. Each terminal's working-directory flag is
+  handled individually (e.g. `kitty --directory`, `alacritty
+  --working-directory`, or `-e sh -c 'cd ... && exec $SHELL'` for xterm-style
+  terminals).
 - **Cut/paste for reorganisation:** `x` cuts the selected task or folder
   (marked with a `✂` indicator, deferred — the item stays visible until
   pasted or cancelled with `Escape`). `p` pastes into the selected folder
