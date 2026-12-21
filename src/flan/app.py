@@ -19,6 +19,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      c: cycle task status
 - y: copy the selected item's full ID to the clipboard
+- o: open a terminal in the selected folder's directory
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
@@ -48,6 +49,7 @@ Mouse behavior:
 - Single-click on a label: select only (no expand/collapse)
 - Double-click on a label: toggle expand/collapse
 - Single-click on the ▶/▼ icon: toggle expand/collapse
+- Single-click on a real-folder icon (📁/📄): open a terminal in that folder
 
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
@@ -62,6 +64,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -115,6 +118,7 @@ from flan.operations import (
     update_task,
 )
 from flan.session import SessionState, load_session, save_session
+from flan.terminal import TerminalNotFoundError, open_terminal
 from flan.view import (
     BOUNDARY_MARKER,
     COMPLETE_MARKER,
@@ -189,7 +193,8 @@ class FlanTree(Tree[ViewNode]):
 
     Mouse behavior: single-click on a label only selects (no expand/collapse).
     Double-click on a label toggles expand/collapse. Single-click on the
-    expand/collapse icon (▶/▼) toggles immediately.
+    expand/collapse icon (▶/▼) toggles immediately. Single-click on a
+    real-folder icon (📁/📄) opens a terminal in that folder's directory.
     """
 
     # Prevent single-click on a label from toggling expansion.
@@ -210,6 +215,8 @@ class FlanTree(Tree[ViewNode]):
         Single-click on a label only moves the cursor and selects (no
         expand/collapse). Double-click on a label toggles expansion.
         Single-click on the expand/collapse icon (▶/▼) toggles immediately.
+        Single-click on a real-folder icon (📁/📄) opens a terminal in
+        that folder's directory.
 
         Calls ``event.prevent_default()`` so the base ``Tree._on_click``
         handler is not also invoked — Textual dispatches ``_on_click`` to
@@ -228,6 +235,10 @@ class FlanTree(Tree[ViewNode]):
             if meta.get("toggle", False):
                 # Click on the ▶/▼ icon — toggle immediately.
                 self._toggle_node(node)
+            elif meta.get("flan_folder_icon", False):
+                # Click on a real-folder icon (📁/📄) — open a terminal.
+                self.cursor_line = cursor_line
+                self.app.action_open_terminal()
             elif event.chain >= 2:
                 # Double-click on the label — toggle expansion.
                 self.cursor_line = cursor_line
@@ -293,6 +304,7 @@ class FlanApp(App):
         Binding("escape", "cancel_cut", "Cancel cut", show=False),
         Binding("H", "toggle_completed", "Toggle completed", show=False),
         Binding("i", "create_file", "Create file", show=False),
+        Binding("o", "open_terminal", "Open terminal", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -519,8 +531,13 @@ class FlanApp(App):
             self._populate(child_node, child)
 
     def _label_for(self, view: ViewNode) -> Text:
-        """Build the tree label: cut marker, folder-type icon, label, status, state."""
-        parts: list[tuple[str, str]] = []
+        """Build the tree label: cut marker, folder-type icon, label, status, state.
+
+        Folder-type icons for real folders (📁 inline, 📄 reference) carry
+        style metadata (``flan_folder_icon``) so that clicks on them can be
+        detected in ``FlanTree._on_click`` and trigger opening a terminal.
+        """
+        parts: list[tuple[str, str | Style]] = []
         if view.is_show_more:
             parts.append((view.label, "dim italic"))
             return Text.assemble(*parts)
@@ -528,11 +545,13 @@ class FlanApp(App):
             parts.append((f"{CUT_MARKER} ", "yellow"))
         if not view.is_task and view.node is not None:
             if view.boundary:
-                parts.append((f"{BOUNDARY_MARKER} ", "cyan"))
+                icon_style = Style(color="cyan", meta={"flan_folder_icon": True})
+                parts.append((f"{BOUNDARY_MARKER} ", icon_style))
             elif view.node.kind == NodeKind.VIRTUAL:
                 parts.append((f"{VIRTUAL_MARKER} ", "dim"))
             elif view.node.kind == NodeKind.REAL:
-                parts.append((f"{REAL_MARKER} ", ""))
+                icon_style = Style(meta={"flan_folder_icon": True})
+                parts.append((f"{REAL_MARKER} ", icon_style))
         label_style = "" if view.is_task else "bold"
         task = view.task if view.is_task else None
         if task is not None and task.status == TaskStatus.COMPLETE:
@@ -1465,6 +1484,82 @@ class FlanApp(App):
             return
         self.copy_to_clipboard(view.id)
         self.notify(f"Copied ID {view.short_id} — full ID on clipboard")
+
+    # ------------------------------------------------------------------
+    # Open terminal
+    # ------------------------------------------------------------------
+
+    def _resolve_folder_path(self, view: ViewNode) -> Path | None:
+        """Resolve the filesystem path for a folder ViewNode.
+
+        Returns the absolute path for real/reference/root folders, or None
+        for virtual folders (which have no filesystem path) and tasks.
+        """
+        if view.is_task or view.is_show_more:
+            return None
+        node = view.node
+        if node is None:
+            return None
+
+        if node.kind == NodeKind.ROOT:
+            # Root's path is the directory containing the flan file
+            return view.flan_file.path.parent
+
+        if node.kind == NodeKind.VIRTUAL:
+            return None
+
+        # REAL or REFERENCE: path is relative to the directory of the file
+        # that owns the node's record. For a reference subtree root (boundary
+        # node) that is the *parent* file — view.flan_file is the child file
+        # there, so resolving against it would repeat the folder name (e.g.
+        # .../accounts-cap/accounts-cap). For all other nodes owner_file is
+        # the same as flan_file.
+        if not node.path:
+            return None
+        return (view.owner_file.path.parent / node.path).resolve()
+
+    def action_open_terminal(self) -> None:
+        """Open a terminal in the selected folder's directory (key: o).
+
+        Only works on real folders (inline or reference) and the root node.
+        Virtual folders have no filesystem path and are rejected.
+        """
+        if isinstance(self.screen, ModalScreen):
+            return
+        view = self._selected()
+        if view is None:
+            return
+        if view.is_show_more:
+            self.notify(
+                "Press Enter on this node to show all completed tasks",
+                severity="warning",
+            )
+            return
+
+        path = self._resolve_folder_path(view)
+        if path is None:
+            kind = "task" if view.is_task else "virtual folder"
+            self.notify(
+                f"Cannot open terminal: '{view.label}' is a {kind} "
+                f"with no filesystem path",
+                severity="warning",
+            )
+            return
+
+        if not path.is_dir():
+            self.notify(
+                f"Cannot open terminal: directory does not exist: {path}",
+                severity="error",
+            )
+            return
+
+        try:
+            terminal_name = open_terminal(path)
+            self.notify(f"Opened {terminal_name} in {path}", timeout=3)
+        except TerminalNotFoundError as e:
+            self.notify(str(e), severity="error", timeout=10)
+        except OSError as e:
+            self.notify(f"Failed to open terminal: {e}", severity="error")
 
     # ------------------------------------------------------------------
     # Cut / paste

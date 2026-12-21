@@ -570,6 +570,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("f", "Add a virtual folder (grouping only, no directory)"),
             ("F", "Add a real folder linked to a filesystem directory"),
             ("t", "Attach a directory to a virtual folder"),
+            ("o", "Open a terminal in the selected folder's directory"),
         ],
     ),
     (
@@ -592,6 +593,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("H", "Cycle completed task visibility: last 5 → hidden → all"),
             ("y", "Copy the selected item's full ID to the clipboard"),
+            ("Click 📁/📄", "Open a terminal in that folder's directory"),
         ],
     ),
     (
