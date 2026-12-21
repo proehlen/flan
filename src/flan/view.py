@@ -87,10 +87,11 @@ def build_view(
     the reference node's label comes from the child file's root, falling
     back to the path when the child is missing.
 
-    Within each folder, implemented tasks sort first, then new tasks,
-    then completed tasks last. Completed tasks are ordered by
-    ``status_changed_at`` descending (most recently completed first).
-    Tasks without a timestamp sort to the bottom. By default only the
+    Within each folder, implemented tasks sort first, then new tasks
+    (sorted alphabetically by label, case-insensitive), then completed
+    tasks last. Completed tasks are ordered by ``status_changed_at``
+    descending (most recently completed first). Tasks without a timestamp
+    sort to the bottom. By default only the
     first ``COMPLETED_TASK_LIMIT`` completed tasks are shown per folder,
     with a "show more" pseudo-node for the remainder. Set
     ``show_all_completed`` to show all completed tasks everywhere,
@@ -182,11 +183,11 @@ def _add_children(
 ) -> None:
     """Append child folders (then tasks) of ``node`` to ``view``.
 
-    Tasks are sorted with implemented tasks first, then new tasks, then
-    completed tasks last. Within each group, file order is preserved.
-    Completed tasks are sorted by ``status_changed_at`` descending (most
-    recently completed first); tasks without a timestamp sort to the
-    bottom. Completed tasks are limited to ``COMPLETED_TASK_LIMIT`` per
+    Tasks are sorted with implemented tasks first (preserving file order),
+    then new tasks (sorted alphabetically by label, case-insensitive),
+    then completed tasks last. Completed tasks are sorted by
+    ``status_changed_at`` descending (most recently completed first);
+    tasks without a timestamp sort to the bottom. Completed tasks are limited to ``COMPLETED_TASK_LIMIT`` per
     folder unless ``show_all_completed`` is True or the folder's ID is in
     ``expanded_completed``. When ``hide_completed`` is True, completed
     tasks are omitted entirely. A "show more" pseudo-node is appended
@@ -225,7 +226,8 @@ def _add_children(
         task_view.parent = view
         view.children.append(task_view)
 
-    # Then new tasks (preserving file order).
+    # Then new tasks, sorted alphabetically by label (case-insensitive).
+    new_tasks.sort(key=lambda t: t.label.lower())
     for task in new_tasks:
         task_view = _build_task(task, flan_file)
         task_view.parent = view

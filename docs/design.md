@@ -268,9 +268,10 @@ Default suggestion: `./<slugified-label>`, created if missing.
   (or a selected task's parent folder). `p` for paste follows vim muscle
   memory; `x` for cut is a common TUI convention that avoids conflicting
   with `d` (delete). Only one item is on the clipboard at a time.
-- **Task sorting within folders:** implemented tasks appear first, then
-  new tasks, then completed tasks last. Within each status group, tasks
-  preserve file order. Completed tasks are ordered by `status_changed_at`
+- **Task sorting within folders:** implemented tasks appear first
+  (preserving file order), then new tasks (sorted alphabetically by
+  label, case-insensitive), then completed tasks last. Completed tasks
+  are ordered by `status_changed_at`
   descending (most recently completed first; tasks without a timestamp
   sort to the bottom). By default only the first 5 completed tasks are
   shown; when more are hidden, a "… N more completed" pseudo-node appears
