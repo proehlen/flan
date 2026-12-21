@@ -270,6 +270,52 @@ async def test_add_task_escape_cancels(tmp_path: Path) -> None:
         assert load(tmp_path / "flan.toml").tasks == {}
 
 
+async def test_add_task_ctrl_s_saves(tmp_path: Path) -> None:
+    """Ctrl+S in the task form saves and closes, like the directory picker."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, TaskFormModal)
+        screen.query_one("#label", Input).value = "Write docs"
+        screen.query_one("#description", TextArea).text = "First pass"
+        screen.query_one("#target-date", Input).value = "2025-06-01"
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+
+        assert not isinstance(app.screen, TaskFormModal)
+
+        saved = load(tmp_path / "flan.toml")
+        task = next(t for t in saved.tasks.values() if t.label == "Write docs")
+        assert task.node == root.id
+        assert task.description == "First pass"
+        assert task.target_date == date(2025, 6, 1)
+
+
+async def test_add_task_ctrl_s_empty_label_shows_error(tmp_path: Path) -> None:
+    """Ctrl+S with an empty label shows an error and keeps the modal open."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await pilot.press("ctrl+s")  # submit with empty label
+        await _settle(pilot)
+
+        # Modal stays open with an error; nothing saved.
+        assert isinstance(app.screen, TaskFormModal)
+        assert load(tmp_path / "flan.toml").tasks == {}
+
+
 # ---------------------------------------------------------------------------
 # Add folders
 # ---------------------------------------------------------------------------

@@ -109,8 +109,8 @@ class TaskFormResult:
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
     """Add/edit form for a task: label, description, target date, status.
 
-    Enter in a single-line field (label, target date) or the Save button
-    submits; Enter in the description TextArea inserts a newline.
+    Enter in a single-line field (label, target date), Ctrl+S, or the Save
+    button submits; Enter in the description TextArea inserts a newline.
     Escape cancels.
     """
 
@@ -123,7 +123,10 @@ TaskFormModal { align: center middle; }
 }
 """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+s", "save", "Save"),
+    ]
 
     def __init__(
         self,
@@ -192,6 +195,9 @@ TaskFormModal { align: center middle; }
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+    def action_save(self) -> None:
+        self._save()
 
 
 class ConfirmModal(ModalScreen[bool]):
