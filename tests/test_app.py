@@ -1236,6 +1236,51 @@ async def test_resolve_folder_path_real_inline(tmp_path: Path) -> None:
         assert path == (tmp_path / "website").resolve()
 
 
+async def test_resolve_folder_path_reference_boundary(tmp_path: Path) -> None:
+    """Reference subtree root resolves against the parent (owner) file.
+
+    Regression test: view.flan_file is the child file for a boundary node,
+    but node.path is relative to the parent file. Resolving against
+    view.flan_file used to repeat the folder name (child/child).
+    """
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    child_root = _root("Child Root")
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node = _find_node(tree, lambda v: v.id == ref.id)
+        assert node.data is not None
+        assert node.data.boundary
+        path = app._resolve_folder_path(node.data)
+        assert path == (tmp_path / "child").resolve()
+
+
+async def test_resolve_folder_path_real_inside_reference_subtree(tmp_path: Path) -> None:
+    """Real nodes inside a reference subtree still resolve via the child file."""
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+
+    child_root = _root("Child Root")
+    inner = _real("Inner", child_root.id, "inner")
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root, inner])
+    (tmp_path / "child" / "inner").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node = _find_node(tree, lambda v: v.id == inner.id)
+        path = app._resolve_folder_path(node.data)
+        assert path == (tmp_path / "child" / "inner").resolve()
+
+
 async def test_resolve_folder_path_virtual_returns_none(tmp_path: Path) -> None:
     """Virtual folders have no filesystem path."""
     root = _root("root")

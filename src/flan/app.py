@@ -1508,10 +1508,15 @@ class FlanApp(App):
         if node.kind == NodeKind.VIRTUAL:
             return None
 
-        # REAL or REFERENCE: path is relative to the flan file's directory
+        # REAL or REFERENCE: path is relative to the directory of the file
+        # that owns the node's record. For a reference subtree root (boundary
+        # node) that is the *parent* file — view.flan_file is the child file
+        # there, so resolving against it would repeat the folder name (e.g.
+        # .../accounts-cap/accounts-cap). For all other nodes owner_file is
+        # the same as flan_file.
         if not node.path:
             return None
-        return (view.flan_file.path.parent / node.path).resolve()
+        return (view.owner_file.path.parent / node.path).resolve()
 
     def action_open_terminal(self) -> None:
         """Open a terminal in the selected folder's directory (key: o).
