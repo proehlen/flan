@@ -19,7 +19,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      c: cycle task status
 - y: copy the selected item's full ID to the clipboard
-- o: open a terminal in the selected folder's directory
+- o: open a terminal in the nearest real folder's directory (walks up the tree)
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
@@ -49,7 +49,8 @@ Mouse behavior:
 - Single-click on a label: select only (no expand/collapse)
 - Double-click on a label: toggle expand/collapse
 - Single-click on the ▶/▼ icon: toggle expand/collapse
-- Single-click on a real-folder icon (📁/📄): open a terminal in that folder
+- Single-click on a real-folder icon (📁/📄): open a terminal in the nearest
+  real folder's directory (walks up the tree from the clicked node)
 
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
@@ -194,7 +195,8 @@ class FlanTree(Tree[ViewNode]):
     Mouse behavior: single-click on a label only selects (no expand/collapse).
     Double-click on a label toggles expand/collapse. Single-click on the
     expand/collapse icon (▶/▼) toggles immediately. Single-click on a
-    real-folder icon (📁/📄) opens a terminal in that folder's directory.
+    real-folder icon (📁/📄) opens a terminal in the nearest real folder's
+    directory (walking up the tree if needed).
     """
 
     # Prevent single-click on a label from toggling expansion.
@@ -216,7 +218,7 @@ class FlanTree(Tree[ViewNode]):
         expand/collapse). Double-click on a label toggles expansion.
         Single-click on the expand/collapse icon (▶/▼) toggles immediately.
         Single-click on a real-folder icon (📁/📄) opens a terminal in
-        that folder's directory.
+        the nearest real folder's directory (walking up the tree).
 
         Calls ``event.prevent_default()`` so the base ``Tree._on_click``
         handler is not also invoked — Textual dispatches ``_on_click`` to
@@ -1518,11 +1520,30 @@ class FlanApp(App):
             return None
         return (view.owner_file.path.parent / node.path).resolve()
 
-    def action_open_terminal(self) -> None:
-        """Open a terminal in the selected folder's directory (key: o).
+    def _find_openable_path(self, view: ViewNode) -> tuple[Path, ViewNode] | None:
+        """Walk up the tree to find the nearest ancestor with a filesystem path.
 
-        Only works on real folders (inline or reference) and the root node.
-        Virtual folders have no filesystem path and are rejected.
+        Starting from ``view``, walks up through parents until a node with
+        a resolvable filesystem path is found (real folder, reference, or
+        root). Returns ``(path, ancestor_view)`` or None if no ancestor has
+        a path (shouldn't happen — root always has one).
+        """
+        current: ViewNode | None = view
+        while current is not None:
+            path = self._resolve_folder_path(current)
+            if path is not None:
+                return (path, current)
+            current = current.parent
+        return None
+
+    def action_open_terminal(self) -> None:
+        """Open a terminal in the nearest real folder's directory (key: o).
+
+        Walks up the tree from the selected node to find the first ancestor
+        with a filesystem path (real folder, reference, or root) and opens
+        a terminal there. This means pressing 'o' on a task or virtual
+        folder opens the terminal in the nearest parent folder that maps
+        to a real directory.
         """
         if isinstance(self.screen, ModalScreen):
             return
@@ -1536,15 +1557,21 @@ class FlanApp(App):
             )
             return
 
-        path = self._resolve_folder_path(view)
-        if path is None:
-            kind = "task" if view.is_task else "virtual folder"
+        result = self._find_openable_path(view)
+        if result is None:
             self.notify(
-                f"Cannot open terminal: '{view.label}' is a {kind} "
-                f"with no filesystem path",
+                f"Cannot open terminal: no ancestor folder has a filesystem path",
                 severity="warning",
             )
             return
+
+        path, ancestor = result
+        if ancestor.id != view.id:
+            self.notify(
+                f"Opening {ancestor.label} ({ancestor.short_id}) — "
+                f"'{view.label}' has no filesystem path",
+                timeout=3,
+            )
 
         if not path.is_dir():
             self.notify(

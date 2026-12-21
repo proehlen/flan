@@ -1335,8 +1335,8 @@ async def test_open_terminal_key_on_real_folder(tmp_path: Path) -> None:
         assert call_path == (tmp_path / "website").resolve()
 
 
-async def test_open_terminal_key_on_virtual_folder_shows_warning(tmp_path: Path) -> None:
-    """Pressing 'o' on a virtual folder shows a warning notification."""
+async def test_open_terminal_key_on_virtual_folder_walks_up_to_root(tmp_path: Path) -> None:
+    """Pressing 'o' on a virtual folder opens the terminal in the root directory."""
     root = _root("root")
     virtual = _virtual("Someday", root.id)
     _write_flan(tmp_path / "flan.toml", [root, virtual])
@@ -1349,33 +1349,145 @@ async def test_open_terminal_key_on_virtual_folder_shows_warning(tmp_path: Path)
         tree.move_cursor(node)
         await _settle(pilot)
 
-        with patch("flan.app.open_terminal") as mock_open:
+        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
             await pilot.press("o")
             await _settle(pilot)
 
-        # open_terminal should NOT have been called
-        mock_open.assert_not_called()
+        mock_open.assert_called_once()
+        call_path = mock_open.call_args[0][0]
+        assert call_path == tmp_path.resolve()
 
 
-async def test_open_terminal_key_on_task_shows_warning(tmp_path: Path) -> None:
-    """Pressing 'o' on a task shows a warning notification."""
+async def test_open_terminal_key_on_task_walks_up_to_parent_folder(tmp_path: Path) -> None:
+    """Pressing 'o' on a task opens the terminal in the parent folder's directory."""
     root = _root("root")
-    task = _task("Do thing", root.id)
-    _write_flan(tmp_path / "flan.toml", [root], [task])
+    real = _real("Website", root.id, "website")
+    task = _task("Do thing", real.id)
+    _write_flan(tmp_path / "flan.toml", [root, real], [task])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        # Expand the real folder so the task is visible
+        real_node = _find_node(tree, lambda v: v.id == real.id)
+        real_node.expand()
+        await _settle(pilot)
+        node = _find_node(tree, lambda v: v.id == task.id)
+        tree.move_cursor(node)
+        await _settle(pilot)
+
+        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
+            await pilot.press("o")
+            await _settle(pilot)
+
+        mock_open.assert_called_once()
+        call_path = mock_open.call_args[0][0]
+        assert call_path == (tmp_path / "website").resolve()
+
+
+async def test_open_terminal_key_on_task_walks_up_through_virtual_to_real(tmp_path: Path) -> None:
+    """Pressing 'o' on a task under a virtual folder walks up to the nearest real ancestor."""
+    root = _root("root")
+    real = _real("Website", root.id, "website")
+    virtual = _virtual("Someday", real.id)
+    task = _task("Do thing", virtual.id)
+    _write_flan(tmp_path / "flan.toml", [root, real, virtual], [task])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        # Expand ancestors so the task is visible
+        real_node = _find_node(tree, lambda v: v.id == real.id)
+        real_node.expand()
+        await _settle(pilot)
+        virtual_node = _find_node(tree, lambda v: v.id == virtual.id)
+        virtual_node.expand()
+        await _settle(pilot)
+        node = _find_node(tree, lambda v: v.id == task.id)
+        tree.move_cursor(node)
+        await _settle(pilot)
+
+        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
+            await pilot.press("o")
+            await _settle(pilot)
+
+        mock_open.assert_called_once()
+        call_path = mock_open.call_args[0][0]
+        assert call_path == (tmp_path / "website").resolve()
+
+
+async def test_open_terminal_key_on_deeply_nested_task_walks_up_to_root(tmp_path: Path) -> None:
+    """Pressing 'o' on a deeply nested task under only virtual folders walks up to root."""
+    root = _root("root")
+    v1 = _virtual("Level1", root.id)
+    v2 = _virtual("Level2", v1.id)
+    v3 = _virtual("Level3", v2.id)
+    task = _task("Deep task", v3.id)
+    _write_flan(tmp_path / "flan.toml", [root, v1, v2, v3], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        # Expand all ancestors so the task is visible
+        for vid in (v1.id, v2.id, v3.id):
+            n = _find_node(tree, lambda v, vid=vid: v.id == vid)
+            n.expand()
+            await _settle(pilot)
+        node = _find_node(tree, lambda v: v.id == task.id)
+        tree.move_cursor(node)
+        await _settle(pilot)
+
+        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
+            await pilot.press("o")
+            await _settle(pilot)
+
+        mock_open.assert_called_once()
+        call_path = mock_open.call_args[0][0]
+        assert call_path == tmp_path.resolve()
+
+
+async def test_find_openable_path_returns_self_for_real_folder(tmp_path: Path) -> None:
+    """_find_openable_path returns the node itself when it has a path."""
+    root = _root("root")
+    real = _real("Website", root.id, "website")
+    _write_flan(tmp_path / "flan.toml", [root, real])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node = _find_node(tree, lambda v: v.id == real.id)
+        result = app._find_openable_path(node.data)
+        assert result is not None
+        path, ancestor = result
+        assert path == (tmp_path / "website").resolve()
+        assert ancestor.id == real.id
+
+
+async def test_find_openable_path_walks_up_for_task(tmp_path: Path) -> None:
+    """_find_openable_path walks up from a task to its parent folder."""
+    root = _root("root")
+    real = _real("Website", root.id, "website")
+    task = _task("Do thing", real.id)
+    _write_flan(tmp_path / "flan.toml", [root, real], [task])
+    (tmp_path / "website").mkdir()
 
     app = FlanApp(start=tmp_path)
     async with app.run_test() as pilot:
         await _settle(pilot)
         tree = app.query_one("#tree", FlanTree)
         node = _find_node(tree, lambda v: v.id == task.id)
-        tree.move_cursor(node)
-        await _settle(pilot)
-
-        with patch("flan.app.open_terminal") as mock_open:
-            await pilot.press("o")
-            await _settle(pilot)
-
-        mock_open.assert_not_called()
+        result = app._find_openable_path(node.data)
+        assert result is not None
+        path, ancestor = result
+        assert path == (tmp_path / "website").resolve()
+        assert ancestor.id == real.id
 
 
 async def test_folder_icon_has_click_metadata(tmp_path: Path) -> None:
