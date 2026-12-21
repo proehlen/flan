@@ -30,12 +30,13 @@ first usable release.
 
 Statuses track the life of a task. Agents (see *Agent interface*) may move
 a task between `new` and `implemented`, recording the commit hash of the
-work; only the human marks a task `complete`, in the TUI. A commit
-reference is only valid on a non-`new` task (validated on load). In TOML,
-`status` is omitted when `new` and `commit` when absent, keeping files
-clean. `status_changed_at` is recorded whenever the status changes and is
-used to sort completed tasks (most recent first); tasks predating the
-field have no timestamp and sort to the bottom.
+work; only the human marks a task `complete`, in the TUI. The commit hash
+is preserved across all status transitions — cycling a task through
+statuses (e.g. implemented → complete → new → implemented) retains the
+original commit hash. In TOML, `status` is omitted when `new` and `commit`
+when absent, keeping files clean. `status_changed_at` is recorded whenever
+the status changes and is used to sort completed tasks (most recent first);
+tasks predating the field have no timestamp and sort to the bottom.
 
 ### Nodes (folders)
 
@@ -309,7 +310,7 @@ boundary checks apply:
 | `flan list [--json] [--all] [--status S]` | List tasks with a truncated first-line description preview; defaults to the cwd-matched node's subtree |
 | `flan show <id> [--json]` | Full task detail |
 | `flan implement <id> <commit>` | Set status `implemented`, recording the commit hash |
-| `flan restart <id>` | Return to `new`, clearing the commit |
+| `flan restart <id>` | Return to `new` (preserves the commit hash) |
 
 - Task IDs accept git-style short prefixes (8 hex chars); ambiguous
   prefixes are refused with the candidate list.

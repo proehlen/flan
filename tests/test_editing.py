@@ -547,8 +547,8 @@ async def test_edit_task_status_via_form(tmp_path: Path) -> None:
         assert saved.tasks[task.id].commit == "abc123"
 
 
-async def test_edit_task_reset_status_to_new_clears_commit(tmp_path: Path) -> None:
-    """Resetting status to 'new' via the edit form clears the commit."""
+async def test_edit_task_reset_status_to_new_preserves_commit(tmp_path: Path) -> None:
+    """Resetting status to 'new' via the edit form preserves the commit."""
     from textual.widgets import Select
 
     from flan.model import TaskStatus
@@ -572,7 +572,7 @@ async def test_edit_task_reset_status_to_new_clears_commit(tmp_path: Path) -> No
 
         saved = load(tmp_path / "flan.toml")
         assert saved.tasks[task.id].status == TaskStatus.NEW
-        assert saved.tasks[task.id].commit is None
+        assert saved.tasks[task.id].commit == "abc123"
 
 
 async def test_rename_folder_via_ui(tmp_path: Path) -> None:

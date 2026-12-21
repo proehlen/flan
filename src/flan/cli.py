@@ -5,7 +5,7 @@ Subcommands (bare ``flan`` still launches the TUI):
 - ``flan list``      — list tasks in the governing flan file
 - ``flan show``      — show one task's full detail
 - ``flan implement`` — mark a task implemented, recording a commit hash
-- ``flan restart``   — return a task to new (clears the commit)
+- ``flan restart``   — return a task to new (preserves the commit hash)
 
 All commands discover the governing flan file from the working directory
 (the same rule as the TUI) and write through flan's own model/operations
@@ -277,7 +277,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_impl.set_defaults(func=cmd_implement)
 
     p_restart = subparsers.add_parser(
-        "restart", help="Return a task to new (clears any recorded commit)."
+        "restart", help="Return a task to new (preserves any recorded commit)."
     )
     p_restart.add_argument("task_id", help="Full or short (prefix) task ID.")
     p_restart.add_argument(

@@ -1096,14 +1096,41 @@ def test_set_status_implemented_with_commit(tmp_path: Path) -> None:
     assert updated.commit == "abc123"
 
 
-def test_set_status_new_clears_commit(tmp_path: Path) -> None:
+def test_set_status_new_preserves_commit(tmp_path: Path) -> None:
     ff = _make_file(tmp_path)
     task = _add_task_to(ff, ff.root.id, "Task")
     set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
 
     updated = set_task_status(ff, task.id, TaskStatus.NEW)
     assert updated.status == TaskStatus.NEW
-    assert updated.commit is None
+    assert updated.commit == "abc123"
+
+
+def test_set_status_full_cycle_preserves_commit(tmp_path: Path) -> None:
+    """Cycling through all statuses (implemented → complete → new → implemented)
+    preserves the commit hash throughout."""
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+
+    # Start: new → implemented (with commit)
+    updated = set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+    assert updated.status == TaskStatus.IMPLEMENTED
+    assert updated.commit == "abc123"
+
+    # implemented → complete
+    updated = set_task_status(ff, task.id, TaskStatus.COMPLETE)
+    assert updated.status == TaskStatus.COMPLETE
+    assert updated.commit == "abc123"
+
+    # complete → new
+    updated = set_task_status(ff, task.id, TaskStatus.NEW)
+    assert updated.status == TaskStatus.NEW
+    assert updated.commit == "abc123"
+
+    # new → implemented (no new commit passed)
+    updated = set_task_status(ff, task.id, TaskStatus.IMPLEMENTED)
+    assert updated.status == TaskStatus.IMPLEMENTED
+    assert updated.commit == "abc123"
 
 
 def test_set_status_complete_keeps_commit(tmp_path: Path) -> None:

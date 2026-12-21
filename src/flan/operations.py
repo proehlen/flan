@@ -474,9 +474,10 @@ def set_task_status(
 ) -> Task:
     """Set a task's status, optionally recording a reference commit.
 
-    - ``new``: clears any recorded commit.
-    - ``implemented``/``complete``: keeps any existing commit unless a new
-      one is passed.
+    The commit hash is preserved across all status transitions — it is
+    only cleared when explicitly overwritten by passing a new ``commit``
+    value. This means cycling a task through statuses (e.g. implemented →
+    complete → new → implemented) retains the original commit hash.
 
     Records ``status_changed_at`` as the current UTC time whenever the
     status actually changes.
@@ -490,9 +491,7 @@ def set_task_status(
     if task.status != status:
         task.status = status
         task.status_changed_at = datetime.now(timezone.utc)
-    if status == TaskStatus.NEW:
-        task.commit = None
-    elif commit is not None:
+    if commit is not None:
         task.commit = commit
 
     _validate_after(flan_file)

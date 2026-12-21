@@ -234,13 +234,6 @@ def validate(flan_file: FlanFile) -> list[str]:
             if node.source is not None:
                 errors.append(f"Reference node {node.id} must not have a source")
 
-    # 9. Commit reference only valid on non-new tasks
-    for task in tasks.values():
-        if task.commit is not None and task.status == TaskStatus.NEW:
-            errors.append(
-                f"Task {task.id} has a commit reference but status is new"
-            )
-
     return errors
 
 
