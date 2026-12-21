@@ -1452,7 +1452,7 @@ async def test_open_terminal_key_on_deeply_nested_task_walks_up_to_root(tmp_path
 
 
 async def test_find_openable_path_returns_self_for_real_folder(tmp_path: Path) -> None:
-    """_find_openable_path returns the node itself when it has a path."""
+    """_find_openable_path returns the node's own path when it has one."""
     root = _root("root")
     real = _real("Website", root.id, "website")
     _write_flan(tmp_path / "flan.toml", [root, real])
@@ -1463,11 +1463,8 @@ async def test_find_openable_path_returns_self_for_real_folder(tmp_path: Path) -
         await _settle(pilot)
         tree = app.query_one("#tree", FlanTree)
         node = _find_node(tree, lambda v: v.id == real.id)
-        result = app._find_openable_path(node.data)
-        assert result is not None
-        path, ancestor = result
+        path = app._find_openable_path(node.data)
         assert path == (tmp_path / "website").resolve()
-        assert ancestor.id == real.id
 
 
 async def test_find_openable_path_walks_up_for_task(tmp_path: Path) -> None:
@@ -1483,11 +1480,8 @@ async def test_find_openable_path_walks_up_for_task(tmp_path: Path) -> None:
         await _settle(pilot)
         tree = app.query_one("#tree", FlanTree)
         node = _find_node(tree, lambda v: v.id == task.id)
-        result = app._find_openable_path(node.data)
-        assert result is not None
-        path, ancestor = result
+        path = app._find_openable_path(node.data)
         assert path == (tmp_path / "website").resolve()
-        assert ancestor.id == real.id
 
 
 async def test_folder_icon_has_click_metadata(tmp_path: Path) -> None:

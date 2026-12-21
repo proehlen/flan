@@ -1520,19 +1520,19 @@ class FlanApp(App):
             return None
         return (view.owner_file.path.parent / node.path).resolve()
 
-    def _find_openable_path(self, view: ViewNode) -> tuple[Path, ViewNode] | None:
+    def _find_openable_path(self, view: ViewNode) -> Path | None:
         """Walk up the tree to find the nearest ancestor with a filesystem path.
 
         Starting from ``view``, walks up through parents until a node with
         a resolvable filesystem path is found (real folder, reference, or
-        root). Returns ``(path, ancestor_view)`` or None if no ancestor has
-        a path (shouldn't happen — root always has one).
+        root). Returns the path or None if no ancestor has one (shouldn't
+        happen — root always has one).
         """
         current: ViewNode | None = view
         while current is not None:
             path = self._resolve_folder_path(current)
             if path is not None:
-                return (path, current)
+                return path
             current = current.parent
         return None
 
@@ -1557,21 +1557,13 @@ class FlanApp(App):
             )
             return
 
-        result = self._find_openable_path(view)
-        if result is None:
+        path = self._find_openable_path(view)
+        if path is None:
             self.notify(
                 f"Cannot open terminal: no ancestor folder has a filesystem path",
                 severity="warning",
             )
             return
-
-        path, ancestor = result
-        if ancestor.id != view.id:
-            self.notify(
-                f"Opening {ancestor.label} ({ancestor.short_id}) — "
-                f"'{view.label}' has no filesystem path",
-                timeout=3,
-            )
 
         if not path.is_dir():
             self.notify(
