@@ -42,6 +42,10 @@ is persisted across sessions in the XDG state directory, keyed by flan file
 path. Saved on tree expansion/collapse, cursor movement, and quit; restored
 on next launch.
 
+Layout is responsive: in windows wider than 80 columns the detail pane sits
+beside the tree; at 80 columns or narrower it moves below the tree. The
+orientation switches live when the terminal is resized.
+
 Tree navigation (vim-style, also arrow keys):
 - j / down: move cursor down       k / up: move cursor up
 - h / left: collapse folder, or move to parent if already collapsed
@@ -72,7 +76,7 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Container
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static, Tree
 from textual.widgets._tree import TreeNode
@@ -147,6 +151,10 @@ from flan.view import (
 # Polling interval (seconds) for detecting external changes to loaded files.
 POLL_INTERVAL = 2.0
 
+# Terminal width (columns) at or below which the detail pane moves below
+# the tree instead of beside it.
+NARROW_LAYOUT_MAX_WIDTH = 80
+
 # Marker shown next to an item that has been cut (pending paste).
 CUT_MARKER = "✂"
 
@@ -185,6 +193,20 @@ def _node_state(node: Node) -> tuple:
     Excludes ``state`` (runtime-only, derived from filesystem at load time).
     """
     return (node.kind, node.label, node.parent, node.path, node.source)
+
+
+class MainContainer(Container):
+    """Top-level layout container with a responsive orientation.
+
+    Wide terminals place the detail pane beside the tree (horizontal
+    layout); at or below ``NARROW_LAYOUT_MAX_WIDTH`` columns the ``narrow``
+    class switches the container to a vertical layout so the detail pane
+    sits below the tree. The class is toggled on every resize, including
+    the initial layout.
+    """
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.set_class(event.size.width <= NARROW_LAYOUT_MAX_WIDTH, "narrow")
 
 
 class FlanTree(Tree[ViewNode]):
@@ -289,6 +311,12 @@ class FlanApp(App):
     """Flan TUI — read-write tree editor for flan files."""
 
     CSS = """
+    #main {
+        layout: horizontal;
+    }
+    #main.narrow {
+        layout: vertical;
+    }
     #tree {
         width: 3fr;
     }
@@ -296,6 +324,16 @@ class FlanApp(App):
         width: 2fr;
         border-left: solid $primary;
         padding: 1 2;
+    }
+    #main.narrow #tree {
+        width: 1fr;
+        height: 3fr;
+    }
+    #main.narrow #detail {
+        width: 1fr;
+        height: 2fr;
+        border-left: none;
+        border-top: solid $primary;
     }
     """
 
@@ -351,7 +389,7 @@ class FlanApp(App):
         self._ui_ready: bool = False
 
     def compose(self) -> ComposeResult:
-        with Horizontal():
+        with MainContainer(id="main"):
             yield FlanTree("Flan", id="tree")
             yield Static(id="detail")
         yield Footer()
