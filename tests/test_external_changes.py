@@ -54,8 +54,8 @@ def _task(label: str, node_id: str, **kwargs) -> Task:
 
 
 async def _settle(pilot) -> None:
-    for _ in range(3):
-        await pilot.pause()
+    for _ in range(2):
+        await pilot.pause(0.001)
 
 
 # ---------------------------------------------------------------------------

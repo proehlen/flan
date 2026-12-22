@@ -102,7 +102,7 @@ def _detail_text(app: FlanApp) -> str:
 async def _settle(pilot) -> None:
     """Let deferred callbacks (call_after_refresh) and messages process."""
     for _ in range(3):
-        await pilot.pause()
+        await pilot.pause(0.001)
 
 
 # ---------------------------------------------------------------------------
