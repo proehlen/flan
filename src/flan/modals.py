@@ -7,6 +7,8 @@ Provides the input dialogs used by the TUI editing actions:
 - MessageModal: scrollable message display (e.g. boundary conflict lists).
 - DependencyPickerModal: fuzzy picker over same-file task labels.
 - DirectoryPickerModal: navigable mini file explorer for choosing a directory.
+- AgentManagementModal: add / rename / delete agents in the master list.
+- SettingsModal: user-level settings (the folder status command).
 - HelpModal: scrollable keybinding reference with descriptions.
 """
 
@@ -24,6 +26,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, OptionList, Select, Static, TextArea
 from textual.widgets.option_list import Option
 
+from flan.folderstatus import DEFAULT_STATUS_COMMAND
 from flan.model import Agent, Task, TaskStatus
 
 DIALOG_CSS = """
@@ -887,6 +890,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("H", "Cycle completed task visibility: last 5 → hidden → all"),
             ("y", "Copy the selected item's full ID to the clipboard"),
+            ("R", "Refresh folder status lines"),
             ("Click 📁/📄", "Open a terminal in that folder's directory"),
         ],
     ),
@@ -894,10 +898,74 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "General",
         [
             ("?", "Show this help"),
+            ("S", "Settings (folder status command)"),
             ("q", "Quit"),
         ],
     ),
 ]
+
+
+class SettingsModal(ModalScreen[str | None]):
+    """User-level settings. Currently only the folder status command.
+
+    Returns the new command string on save (empty string = disabled),
+    or None on cancel. Enter in the input saves; Escape cancels.
+    """
+
+    CSS = DIALOG_CSS + """
+SettingsModal { align: center middle; }
+#hint {
+    color: $text-muted;
+    height: auto;
+    margin-top: 1;
+}
+#default-command {
+    color: $text-muted;
+    height: auto;
+    margin-top: 1;
+}
+"""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, current_command: str) -> None:
+        super().__init__()
+        self._current_command = current_command
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("Settings", id="title")
+            yield Label("Folder status command")
+            yield Input(value=self._current_command, id="command")
+            yield Label(
+                "Run in each real folder's directory; {path} expands to the "
+                "folder path. The first output line shows in the tree, the "
+                "full output in the detail panel. Empty disables folder "
+                "statuses. Stored in your user config, never in flan.toml.",
+                id="hint",
+            )
+            yield Label(f"Default: {DEFAULT_STATUS_COMMAND}", id="default-command")
+            with Horizontal(id="buttons"):
+                yield Button("Save", variant="primary", id="save")
+                yield Button("Reset to default", id="reset")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#command", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save":
+            self.dismiss(self.query_one("#command", Input).value.strip())
+        elif event.button.id == "reset":
+            self.query_one("#command", Input).value = DEFAULT_STATUS_COMMAND
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class HelpModal(ModalScreen[None]):
