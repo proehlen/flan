@@ -22,6 +22,7 @@ from flan.modals import (
     ConfirmModal,
     DependencyPickerModal,
     DirectoryPickerModal,
+    FolderDeleteModal,
     MessageModal,
     TaskFormModal,
     TextPromptModal,
@@ -694,7 +695,9 @@ async def test_delete_folder_removes_subtree_via_ui(tmp_path: Path) -> None:
         await _select(pilot, app, lambda v: not v.is_task and v.label == "Someday")
         await pilot.press("d")
         await _settle(pilot)
-        await pilot.click("#yes")
+
+        assert isinstance(app.screen, FolderDeleteModal)
+        await pilot.click("#delete")
         await _settle(pilot)
 
         saved = load(tmp_path / "flan.toml")
@@ -702,6 +705,66 @@ async def test_delete_folder_removes_subtree_via_ui(tmp_path: Path) -> None:
         assert nested.id not in saved.nodes
         assert task.id not in saved.tasks
         assert root.id in saved.nodes
+
+
+async def test_dissolve_folder_via_ui(tmp_path: Path) -> None:
+    """Dissolve reparents children and tasks, then removes the folder."""
+    root = _root("my-project")
+    folder = _virtual("Someday", root.id)
+    nested = _virtual("Nested", folder.id)
+    task = _task("Someday task", folder.id)
+    nested_task = _task("Nested task", nested.id)
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, folder, nested],
+        [task, nested_task],
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Someday")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, FolderDeleteModal)
+        await pilot.click("#dissolve")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        # Folder is gone
+        assert folder.id not in saved.nodes
+        # Child reparented to root
+        assert nested.id in saved.nodes
+        assert saved.nodes[nested.id].parent == root.id
+        # Direct task moved to root
+        assert saved.tasks[task.id].node == root.id
+        # Nested task still under nested folder
+        assert saved.tasks[nested_task.id].node == nested.id
+        assert root.id in saved.nodes
+
+
+async def test_dissolve_folder_cancel_keeps_folder(tmp_path: Path) -> None:
+    """Cancel on the folder delete modal leaves everything untouched."""
+    root = _root("my-project")
+    folder = _virtual("Someday", root.id)
+    task = _task("Someday task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Someday")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, FolderDeleteModal)
+        await pilot.click("#cancel")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert folder.id in saved.nodes
+        assert task.id in saved.tasks
 
 
 async def test_delete_root_refused(tmp_path: Path) -> None:
