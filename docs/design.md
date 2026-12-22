@@ -282,6 +282,9 @@ Default suggestion: `./<slugified-label>`, created if missing.
   | *(none)* | Root | Top-level container |
 - The tree view stays clean of IDs; short IDs live in the detail panel and in
   messages.
+- **Responsive layout:** in windows wider than 80 columns the detail pane
+  sits beside the tree; at 80 columns or narrower it moves below the tree.
+  The orientation switches live when the terminal is resized.
 - **Vim-style tree navigation:** `h`/`j`/`k`/`l` (and arrow keys) navigate the
   tree without leaving the home row. `j`/`k` move the cursor down/up; `h`
   collapses an expanded folder or moves to the parent; `l` expands a collapsed

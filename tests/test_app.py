@@ -11,7 +11,12 @@ from rich.text import Text
 from textual.widgets import Static, Tree
 from textual.widgets._tree import TreeNode
 
-from flan.app import FlanApp, FlanTree
+from flan.app import (
+    NARROW_LAYOUT_MAX_WIDTH,
+    FlanApp,
+    FlanTree,
+    MainContainer,
+)
 from flan.model import FlanFile, Node, NodeKind, Source, Task, TaskStatus, load, save
 from flan.view import (
     BOUNDARY_MARKER,
@@ -1367,3 +1372,78 @@ async def test_folder_icon_has_click_metadata(tmp_path: Path) -> None:
                     has_icon_meta = True
                     break
         assert has_icon_meta, "Real folder icon should have flan_folder_icon metadata"
+
+
+# ---------------------------------------------------------------------------
+# Responsive layout: detail pane below the tree in narrow windows
+# ---------------------------------------------------------------------------
+
+
+def _layout_app(tmp_path: Path) -> FlanApp:
+    root = _root("root")
+    task = _task("Task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+    return FlanApp(start=tmp_path)
+
+
+async def test_wide_window_places_detail_beside_tree(tmp_path: Path) -> None:
+    """Windows wider than the threshold keep the side-by-side layout."""
+    app = _layout_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        main = app.query_one("#main", MainContainer)
+        tree = app.query_one("#tree", FlanTree)
+        detail = app.query_one("#detail", Static)
+        assert not main.has_class("narrow")
+        # Side by side: same top row, detail to the right of the tree.
+        assert detail.region.y == tree.region.y
+        assert detail.region.x >= tree.region.x + tree.region.width
+
+
+async def test_narrow_window_places_detail_below_tree(tmp_path: Path) -> None:
+    """At the threshold width the detail pane stacks below the tree."""
+    app = _layout_app(tmp_path)
+    async with app.run_test(size=(NARROW_LAYOUT_MAX_WIDTH, 40)) as pilot:
+        await _settle(pilot)
+        main = app.query_one("#main", MainContainer)
+        tree = app.query_one("#tree", FlanTree)
+        detail = app.query_one("#detail", Static)
+        assert main.has_class("narrow")
+        # Stacked: same left column, detail below the tree.
+        assert detail.region.x == tree.region.x
+        assert detail.region.y >= tree.region.y + tree.region.height
+
+
+async def test_narrow_threshold_boundary(tmp_path: Path) -> None:
+    """One column above the threshold is wide; the threshold itself is narrow."""
+    app = _layout_app(tmp_path)
+    async with app.run_test(size=(NARROW_LAYOUT_MAX_WIDTH + 1, 40)) as pilot:
+        await _settle(pilot)
+        assert not app.query_one("#main", MainContainer).has_class("narrow")
+
+    app = _layout_app(tmp_path)
+    async with app.run_test(size=(NARROW_LAYOUT_MAX_WIDTH, 40)) as pilot:
+        await _settle(pilot)
+        assert app.query_one("#main", MainContainer).has_class("narrow")
+
+
+async def test_resize_switches_layout_live(tmp_path: Path) -> None:
+    """Resizing the terminal toggles the orientation in both directions."""
+    app = _layout_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        main = app.query_one("#main", MainContainer)
+        tree = app.query_one("#tree", FlanTree)
+        detail = app.query_one("#detail", Static)
+        assert not main.has_class("narrow")
+
+        await pilot.resize_terminal(60, 40)
+        await _settle(pilot)
+        assert main.has_class("narrow")
+        assert detail.region.y >= tree.region.y + tree.region.height
+
+        await pilot.resize_terminal(120, 40)
+        await _settle(pilot)
+        assert not main.has_class("narrow")
+        assert detail.region.y == tree.region.y
+        assert detail.region.x >= tree.region.x + tree.region.width
