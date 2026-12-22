@@ -633,6 +633,54 @@ def delete_node(flan_file: FlanFile, node_id: str) -> None:
     _validate_after(flan_file)
 
 
+def dissolve_node(flan_file: FlanFile, node_id: str) -> None:
+    """Dissolve a folder node: reparent its content, then remove it.
+
+    All direct child nodes are reparented to the dissolved node's parent,
+    and all direct tasks are moved to the parent. The node itself is then
+    deleted. Unlike delete_node, the subtree is preserved — only the folder
+    itself is removed.
+
+    Paths are relative to the file's directory (not the parent node), so
+    reparenting within the same file requires no path recomputation.
+
+    The root node cannot be dissolved. Reference nodes cannot be dissolved
+    (their content lives in a child file; removing the reference is what
+    delete_node already does). A reference node may still be *reparented*
+    as a child of a dissolved node.
+
+    Directories on disk are left untouched.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+
+    node = flan_file.nodes[node_id]
+    if node.kind == NodeKind.ROOT:
+        raise OperationError("Cannot dissolve the root node")
+    if node.kind == NodeKind.REFERENCE:
+        raise OperationError(
+            f"Cannot dissolve reference node '{node.label}' ({node_id[:8]}) "
+            f"— its content lives in a child file"
+        )
+    if node.parent is None:
+        raise OperationError(f"Node '{node.label}' ({node_id[:8]}) has no parent")
+
+    parent_id = node.parent
+
+    # Reparent direct children to the grandparent
+    for child in flan_file.children_of(node_id):
+        child.parent = parent_id
+
+    # Move direct tasks to the grandparent
+    for task in flan_file.tasks_in(node_id):
+        task.node = parent_id
+
+    # Remove the now-empty node
+    del flan_file.nodes[node_id]
+
+    _validate_after(flan_file)
+
+
 def rename_node(flan_file: FlanFile, node_id: str, label: str) -> Node:
     """Rename a node's label. Returns the updated node.
 
