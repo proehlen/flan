@@ -44,7 +44,9 @@ on next launch.
 
 Layout is responsive: in windows wider than 80 columns the detail pane sits
 beside the tree; at 80 columns or narrower it moves below the tree. The
-orientation switches live when the terminal is resized.
+orientation switches live when the terminal is resized. The detail pane
+scrolls (mouse wheel / scrollbar) when the selected item's detail overflows
+the pane's height, resetting to the top on each selection change.
 
 Tree navigation (vim-style, also arrow keys):
 - j / down: move cursor down       k / up: move cursor up
@@ -76,7 +78,7 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container
+from textual.containers import Container, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static, Tree
 from textual.widgets._tree import TreeNode
@@ -209,6 +211,31 @@ class MainContainer(Container):
         self.set_class(event.size.width <= NARROW_LAYOUT_MAX_WIDTH, "narrow")
 
 
+class DetailPane(VerticalScroll):
+    """Scrollable detail pane for the selected item.
+
+    Wraps a ``Static`` in a ``VerticalScroll`` so long task descriptions
+    scroll into view instead of truncating at the pane's height. Content
+    changes reset the scroll position to the top. Not focusable: the tree
+    keeps keyboard focus and mouse-wheel scrolling works over the pane.
+    """
+
+    can_focus = False
+
+    def __init__(self) -> None:
+        super().__init__(Static(id="detail-content"), id="detail")
+
+    def update(self, content: Text | str) -> None:
+        """Replace the pane's content and scroll back to the top."""
+        self.query_one("#detail-content", Static).update(content)
+        self.scroll_home(animate=False)
+
+    @property
+    def content(self) -> Text | str:
+        """The current content of the inner Static (for tests)."""
+        return self.query_one("#detail-content", Static).content
+
+
 class FlanTree(Tree[ViewNode]):
     """Tree widget with vim-style navigation keybindings.
 
@@ -322,8 +349,12 @@ class FlanApp(App):
     }
     #detail {
         width: 2fr;
+        height: 100%;
         border-left: solid $primary;
+    }
+    #detail-content {
         padding: 1 2;
+        height: auto;
     }
     #main.narrow #tree {
         width: 1fr;
@@ -391,7 +422,7 @@ class FlanApp(App):
     def compose(self) -> ComposeResult:
         with MainContainer(id="main"):
             yield FlanTree("Flan", id="tree")
-            yield Static(id="detail")
+            yield DetailPane()
         yield Footer()
 
     # ------------------------------------------------------------------
@@ -458,7 +489,7 @@ class FlanApp(App):
             return
         except ValidationError as error:
             tree.root.label = Text("Flan — error", style="bold red")
-            self.query_one("#detail", Static).update(Text(str(error)))
+            self.query_one("#detail", DetailPane).update(Text(str(error)))
             return
 
         self._no_file = False
@@ -526,7 +557,7 @@ class FlanApp(App):
         tree = self.query_one("#tree", FlanTree)
         tree.root.label = Text("Flan — no file found", style="bold yellow")
         tree.root.remove_children()
-        self.query_one("#detail", Static).update(
+        self.query_one("#detail", DetailPane).update(
             Text.assemble(
                 str(error),
                 (
@@ -627,7 +658,7 @@ class FlanApp(App):
         return Text.assemble(*parts)
 
     def _show_detail(self, view: ViewNode | None) -> None:
-        detail = self.query_one("#detail", Static)
+        detail = self.query_one("#detail", DetailPane)
         if view is None:
             detail.update(Text("No selection"))
             return

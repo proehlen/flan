@@ -16,7 +16,7 @@ from rich.text import Text
 from textual.widgets import Input, OptionList, Static, TextArea, Tree
 from textual.widgets._tree import TreeNode
 
-from flan.app import FlanApp
+from flan.app import DetailPane, FlanApp
 from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
 from flan.modals import (
     ConfirmModal,
@@ -1171,7 +1171,7 @@ async def test_no_file_state_offers_creation(tmp_path: Path) -> None:
     app = FlanApp(start=tmp_path)
     async with app.run_test() as pilot:
         await _settle(pilot)
-        detail = app.query_one("#detail", Static).content
+        detail = app.query_one("#detail", DetailPane).content
         text = detail.plain if isinstance(detail, Text) else str(detail)
         assert "No flan.toml found" in text
         assert "Press i to create" in text
