@@ -312,6 +312,31 @@ Default suggestion: `./<slugified-label>`, created if missing.
   handled individually (e.g. `kitty --directory`, `alacritty
   --working-directory`, or `-e sh -c 'cd ... && exec $SHELL'` for xterm-style
   terminals).
+- **Folder status lines:** every folder with a filesystem path (root, real
+  📁, reference 📄) runs a user-configured shell command in its directory
+  and shows the first output line (dim) after its tree label; the full
+  output appears in the folder's detail panel. Virtual folders (◇) and
+  tasks never get a status. The command is a *user-level* setting
+  (`status_command` in `~/.config/flan/config.json`, XDG-aware,
+  `FLAN_CONFIG` env override; edited via the Settings dialog on `S`) —
+  never read from `flan.toml` or other project files, because it is
+  arbitrary shell execution and project files are shared. This keeps
+  flan git-agnostic: the default command uses vanilla git (branch name,
+  plus unpushed commits vs the upstream), but the user can point it at
+  any tool — e.g. `mygit --branch-status`, which owns the default-branch
+  and upstream logic so the two tools never drift. The command runs with
+  cwd = the folder's directory; `{path}` expands to the shell-quoted
+  absolute folder path. Output contract: first non-empty stdout line →
+  tree label, full stdout → detail panel; empty output, non-zero exit,
+  timeout (5s), or spawn failure → nothing shown. Statuses are computed
+  in background threads (max 4 concurrent), cached per folder path, and
+  refresh at startup, on `R` (all folders), and when the window regains
+  focus (`AppFocus`, debounced into one burst; only arrives on terminals
+  with focus reporting, so `R` is the universal path). Deliberately *not*
+  refresh triggers: tree mutations, expansion, cursor movement, external
+  flan-file changes, task status changes — none reliably indicate a
+  branch changed. Results still in flight when the command changes are
+  discarded via a generation counter.
 - **Cut/paste for reorganisation:** `x` cuts the selected task or folder
   (marked with a `✂` indicator, deferred — the item stays visible until
   pasted or cancelled with `Escape`). `p` pastes into the selected folder
