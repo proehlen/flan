@@ -31,6 +31,7 @@ from flan.operations import (
     create_file,
     delete_node,
     delete_task,
+    dissolve_node,
     edit_task,
     merge_back,
     move_node,
@@ -922,6 +923,121 @@ def test_delete_reference_node_leaves_child_file(tmp_path: Path) -> None:
     assert (child_dir / "flan.toml").is_file()
     reloaded = load(tmp_path / "flan.toml")
     assert ref.id not in reloaded.nodes
+
+
+# ---------------------------------------------------------------------------
+# Dissolve node
+# ---------------------------------------------------------------------------
+
+
+def test_dissolve_node_reparents_children_and_tasks(tmp_path: Path) -> None:
+    """Dissolving reparents direct children and tasks to the grandparent."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder = _add_virtual(ff, root_id, "Someday")
+    child = _add_virtual(ff, folder.id, "Nested")
+    grandchild = _add_virtual(ff, child.id, "Deep")
+    task_a = _add_task_to(ff, folder.id, "Task A")
+    task_b = _add_task_to(ff, child.id, "Task B")
+    save(ff)
+
+    dissolve_node(ff, folder.id)
+
+    # Folder is gone
+    assert folder.id not in ff.nodes
+    # Direct child reparented to root
+    assert ff.nodes[child.id].parent == root_id
+    # Grandchild still under child (unchanged)
+    assert ff.nodes[grandchild.id].parent == child.id
+    # Direct task moved to root
+    assert ff.tasks[task_a.id].node == root_id
+    # Nested task still under child (unchanged)
+    assert ff.tasks[task_b.id].node == child.id
+    assert validate(ff) == []
+
+
+def test_dissolve_node_preserves_dependency_edges(tmp_path: Path) -> None:
+    """Dependencies between moved and staying tasks survive a dissolve."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder = _add_virtual(ff, root_id, "Someday")
+    moving = _add_task_to(ff, folder.id, "Moving")
+    staying = _add_task_to(ff, root_id, "Staying")
+    # Staying task depends on the moving task
+    ff.tasks[staying.id].depends_on = [moving.id]
+    save(ff)
+
+    dissolve_node(ff, folder.id)
+
+    assert ff.tasks[moving.id].node == root_id
+    assert ff.tasks[staying.id].depends_on == [moving.id]
+    assert validate(ff) == []
+
+
+def test_dissolve_node_root_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="root"):
+        dissolve_node(ff, ff.root.id)
+
+
+def test_dissolve_node_unknown_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        dissolve_node(ff, str(uuid.uuid4()))
+
+
+def test_dissolve_reference_node_refused(tmp_path: Path) -> None:
+    """Reference nodes cannot be dissolved — content lives in a child file."""
+    ff = _make_file(tmp_path)
+    ref = _add_reference(ff, ff.root.id, "Child", "child")
+    with pytest.raises(OperationError, match="reference"):
+        dissolve_node(ff, ref.id)
+
+
+def test_dissolve_node_with_reference_child(tmp_path: Path) -> None:
+    """A reference node can be reparented as a child of a dissolved folder."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder = _add_virtual(ff, root_id, "Someday")
+    ref = _add_reference(ff, folder.id, "Child", "child")
+    save(ff)
+
+    dissolve_node(ff, folder.id)
+
+    assert folder.id not in ff.nodes
+    assert ff.nodes[ref.id].parent == root_id
+    assert ff.nodes[ref.id].path == "child"
+    assert validate(ff) == []
+
+
+def test_dissolve_node_empty_folder(tmp_path: Path) -> None:
+    """Dissolving an empty folder just removes it."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    folder = _add_virtual(ff, root_id, "Empty")
+    save(ff)
+
+    dissolve_node(ff, folder.id)
+
+    assert folder.id not in ff.nodes
+    assert validate(ff) == []
+
+
+def test_dissolve_real_inline_node(tmp_path: Path) -> None:
+    """Dissolving a real inline folder reparents content; dir left on disk."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    real = _add_real_inline(ff, root_id, "Project", "project")
+    child = _add_virtual(ff, real.id, "Sub")
+    task = _add_task_to(ff, real.id, "Task")
+    save(ff)
+
+    dissolve_node(ff, real.id)
+
+    assert real.id not in ff.nodes
+    assert ff.nodes[child.id].parent == root_id
+    assert ff.tasks[task.id].node == root_id
+    assert validate(ff) == []
 
 
 # ---------------------------------------------------------------------------

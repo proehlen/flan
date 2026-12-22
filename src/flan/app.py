@@ -95,6 +95,8 @@ from flan.modals import (
     ConfirmModal,
     DependencyPickerModal,
     DirectoryPickerModal,
+    FolderDeleteModal,
+    FolderDeleteResult,
     HelpModal,
     MessageModal,
     TaskFormModal,
@@ -113,6 +115,7 @@ from flan.operations import (
     create_file,
     delete_node,
     delete_task,
+    dissolve_node,
     merge_back,
     move_node,
     move_task,
@@ -1227,13 +1230,32 @@ class FlanApp(App):
             )
         elif not view.is_task:
             message += "\n\nIts whole subtree is deleted."
-        self.push_screen(
-            ConfirmModal(f"Delete {kind}", message, confirm_label="Delete"),
-            lambda confirmed: self._on_delete_confirmed(confirmed, view),
-        )
 
-    def _on_delete_confirmed(self, confirmed: bool, view: ViewNode) -> None:
-        if not confirmed:
+        if view.is_task or view.boundary:
+            # Tasks and reference (boundary) folders use the simple
+            # yes/no confirmation — dissolve does not apply.
+            self.push_screen(
+                ConfirmModal(f"Delete {kind}", message, confirm_label="Delete"),
+                lambda confirmed: self._on_delete_confirmed(
+                    FolderDeleteResult.DELETE if confirmed else None, view
+                ),
+            )
+        else:
+            # Inline folders offer a third option: dissolve (reparent
+            # children and tasks to the parent, then remove the folder).
+            message += (
+                "\n\nDissolve reparents its contents to the parent folder "
+                "before removing it."
+            )
+            self.push_screen(
+                FolderDeleteModal(f"Delete {kind}", message),
+                lambda result: self._on_delete_confirmed(result, view),
+            )
+
+    def _on_delete_confirmed(
+        self, result: FolderDeleteResult | None, view: ViewNode
+    ) -> None:
+        if result is None:
             return
         if view.is_task:
             flan_file = view.flan_file
@@ -1259,7 +1281,10 @@ class FlanApp(App):
         if fresh is None:
             return
         try:
-            delete_node(fresh, view.id)
+            if result == FolderDeleteResult.DISSOLVE:
+                dissolve_node(fresh, view.id)
+            else:
+                delete_node(fresh, view.id)
         except (OperationError, ValidationError) as error:
             self._show_error("Delete failed", str(error))
             return
@@ -1270,6 +1295,10 @@ class FlanApp(App):
                 f"file left at {view.flan_file.path} (now standalone)",
                 severity="warning",
                 timeout=10,
+            )
+        elif result == FolderDeleteResult.DISSOLVE:
+            self._notify_saved(
+                fresh, f"Dissolved folder '{view.label}' ({view.short_id})"
             )
         else:
             self._notify_saved(

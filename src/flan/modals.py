@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from enum import StrEnum
 from pathlib import Path
 
 from textual.app import ComposeResult
@@ -274,6 +275,62 @@ ConfirmModal { align: center middle; }
 
     def action_cancel(self) -> None:
         self.dismiss(False)
+
+
+class FolderDeleteResult(StrEnum):
+    """The user's choice in a FolderDeleteModal."""
+
+    DELETE = "delete"
+    DISSOLVE = "dissolve"
+
+
+class FolderDeleteModal(ModalScreen[FolderDeleteResult | None]):
+    """Three-way confirmation for deleting a folder.
+
+    Options:
+    - Delete: remove the folder and its entire subtree.
+    - Dissolve: reparent the folder's children and tasks to its parent,
+      then remove the (now empty) folder.
+    - Cancel: abort (Escape also cancels).
+
+    Returns FolderDeleteResult.DELETE, FolderDeleteResult.DISSOLVE, or
+    None if cancelled. Cancel is focused by default (safe default).
+    """
+
+    CSS = DIALOG_CSS + """
+FolderDeleteModal { align: center middle; }
+"""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, message: str) -> None:
+        super().__init__()
+        self._title = title
+        self._message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self._title, id="title")
+            yield Static(self._message)
+            with Horizontal(id="buttons"):
+                yield Button("Dissolve", id="dissolve", variant="primary")
+                yield Button("Delete", id="delete", variant="error")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        # Safe default: focus the cancel button.
+        self.query_one("#cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "dissolve":
+            self.dismiss(FolderDeleteResult.DISSOLVE)
+        elif event.button.id == "delete":
+            self.dismiss(FolderDeleteResult.DELETE)
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class MessageModal(ModalScreen[None]):
