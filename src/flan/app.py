@@ -455,8 +455,8 @@ class FlanApp(App):
         self._status_generation: int = 0
         # Bounds concurrent status subprocesses.
         self._status_semaphore = threading.Semaphore(4)
-        # Timestamp of the last pass that spawned workers, for debouncing
-        # forced refreshes (manual R / window refocus) into one burst.
+        # Timestamp of the last pass that spawned workers; the automatic
+        # window-refocus hook debounces against it (manual R never does).
         self._last_status_schedule: float = 0.0
 
     def compose(self) -> ComposeResult:
