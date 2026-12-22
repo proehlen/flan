@@ -23,7 +23,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, OptionList, Select, Static, TextArea
 from textual.widgets.option_list import Option
 
-from flan.model import Task, TaskStatus
+from flan.model import Agent, Task, TaskStatus
 
 DIALOG_CSS = """
 #dialog {
@@ -104,14 +104,21 @@ class TaskFormResult:
     description: str | None
     target_date: date | None
     status: TaskStatus
+    assignee: str | None
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
-    """Add/edit form for a task: label, description, target date, status.
+    """Add/edit form for a task: label, description, target date, status,
+    assignee.
 
     Enter in a single-line field (label, target date), Ctrl+S, or the Save
     button submits; Enter in the description TextArea inserts a newline.
     Escape cancels.
+
+    The assignee Select offers the file's agent master list plus a blank
+    option. If the current assignee is not in the master list (free text
+    entered previously), it is included as an extra option so it can be
+    seen and cleared.
     """
 
     CSS = DIALOG_CSS + """
@@ -128,6 +135,10 @@ TaskFormModal { align: center middle; }
         Binding("ctrl+s", "save", "Save"),
     ]
 
+    # Sentinel for the "unassigned" Select option (Select cannot use None
+    # as a value).
+    _UNASSIGNED = "__unassigned__"
+
     def __init__(
         self,
         title: str,
@@ -135,6 +146,8 @@ TaskFormModal { align: center middle; }
         description: str = "",
         target_date: str = "",
         status: TaskStatus = TaskStatus.NEW,
+        assignee: str | None = None,
+        agents: list[Agent] | None = None,
     ) -> None:
         super().__init__()
         self._title = title
@@ -142,8 +155,25 @@ TaskFormModal { align: center middle; }
         self._description = description
         self._target_date = target_date
         self._status = status
+        self._assignee = assignee
+        self._agents = agents or []
 
     def compose(self) -> ComposeResult:
+        # Build assignee options: blank + master list + current value if
+        # it is a free-text value not in the master list.
+        assignee_options: list[tuple[str, str]] = [("—", self._UNASSIGNED)]
+        known_ids = {a.id for a in self._agents}
+        for agent in self._agents:
+            assignee_options.append((f"{agent.name} ({agent.id})", agent.id))
+        if (
+            self._assignee is not None
+            and self._assignee not in known_ids
+        ):
+            assignee_options.append(
+                (f"{self._assignee} (free text)", self._assignee)
+            )
+        current_assignee = self._assignee or self._UNASSIGNED
+
         with Vertical(id="dialog"):
             yield Label(self._title, id="title")
             yield Label("Label")
@@ -157,6 +187,12 @@ TaskFormModal { align: center middle; }
                 [(s.value, s) for s in TaskStatus],
                 value=self._status,
                 id="status",
+            )
+            yield Label("Assigned to")
+            yield Select(
+                assignee_options,
+                value=current_assignee,
+                id="assignee",
             )
             yield Label("", id="error")
             with Horizontal(id="buttons"):
@@ -191,7 +227,13 @@ TaskFormModal { align: center middle; }
                 return
         description = self.query_one("#description", TextArea).text.strip() or None
         status = self.query_one("#status", Select).value
-        self.dismiss(TaskFormResult(label, description, target_date, status))
+        raw_assignee = self.query_one("#assignee", Select).value
+        assignee = (
+            None if raw_assignee == self._UNASSIGNED else str(raw_assignee)
+        )
+        self.dismiss(
+            TaskFormResult(label, description, target_date, status, assignee)
+        )
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -547,6 +589,193 @@ DirectoryPickerModal { align: center middle; }
         self.dismiss(None)
 
 
+class AgentManagementModal(ModalScreen[dict[str, Agent] | None]):
+    """Manage the file's agent master list.
+
+    Shows all agents. Keys:
+    - a: add a new agent (prompts for ID then name)
+    - d: delete the highlighted agent
+    - r: rename the highlighted agent
+    - j/k or arrows: move the highlight
+    - Enter / Escape: close and return the edited agent list
+
+    The modal edits an in-memory copy of the agent list. The caller applies
+    the result on close. Deleting an agent does not clear it from tasks
+    that reference it — those tasks keep their free-text assignee value.
+    """
+
+    CSS = DIALOG_CSS + """
+AgentManagementModal { align: center middle; }
+#options {
+    height: auto;
+    max-height: 20;
+    margin: 1 0;
+    border: solid $secondary;
+}
+#hint {
+    color: $text-muted;
+}
+"""
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("enter", "close", "Close"),
+        Binding("a", "add", "Add"),
+        Binding("d", "delete", "Delete"),
+        Binding("r", "rename", "Rename"),
+        Binding("j", "move_down", "Down", show=False),
+        Binding("k", "move_up", "Up", show=False),
+        Binding("down", "move_down", "Down", show=False),
+        Binding("up", "move_up", "Up", show=False),
+    ]
+
+    def __init__(self, title: str, agents: list[Agent]) -> None:
+        super().__init__()
+        self._title = title
+        self._agents: dict[str, Agent] = {a.id: a for a in agents}
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self._title, id="title")
+            yield OptionList(id="options")
+            yield Label("", id="error")
+            yield Label(
+                "a: add · d: delete · r: rename · Enter/Escape: close",
+                id="hint",
+            )
+
+    def on_mount(self) -> None:
+        self._rebuild_options()
+        self.query_one("#options", OptionList).focus()
+
+    def _rebuild_options(self) -> None:
+        option_list = self.query_one("#options", OptionList)
+        option_list.clear_options()
+        if not self._agents:
+            option_list.add_option(Option("(no agents defined)", id=None))
+        else:
+            for agent in sorted(self._agents.values(), key=lambda a: a.id):
+                option_list.add_option(
+                    Option(f"{agent.name} ({agent.id})", id=agent.id)
+                )
+        if option_list.option_count:
+            option_list.highlighted = 0
+
+    def _selected_agent_id(self) -> str | None:
+        option_list = self.query_one("#options", OptionList)
+        highlighted = option_list.highlighted_option
+        if highlighted is not None and highlighted.id is not None:
+            return str(highlighted.id)
+        return None
+
+    def _move_highlight(self, delta: int) -> None:
+        option_list = self.query_one("#options", OptionList)
+        if not option_list.option_count:
+            return
+        current = option_list.highlighted
+        start = current if current is not None else (-1 if delta > 0 else 0)
+        option_list.highlighted = max(
+            0, min(start + delta, option_list.option_count - 1)
+        )
+
+    def _set_error(self, message: str) -> None:
+        self.query_one("#error", Label).update(message)
+
+    # -- actions -------------------------------------------------------------
+
+    def action_add(self) -> None:
+        """Prompt for a new agent ID, then name."""
+        self.app.push_screen(
+            TextPromptModal("Add agent — ID (short slug, e.g. 'vibe')", "ID"),
+            self._on_add_id,
+        )
+
+    def _on_add_id(self, agent_id: str | None) -> None:
+        if agent_id is None:
+            return
+        agent_id = agent_id.strip()
+        if not agent_id:
+            self._set_error("ID must not be empty")
+            return
+        if "[" in agent_id or "]" in agent_id:
+            self._set_error("ID must not contain '[' or ']'")
+            return
+        if agent_id in self._agents:
+            self._set_error(f"Agent '{agent_id}' already exists")
+            return
+        self.app.push_screen(
+            TextPromptModal(f"Add agent '{agent_id}' — display name", "Name"),
+            lambda name: self._on_add_name(agent_id, name),
+        )
+
+    def _on_add_name(self, agent_id: str, name: str | None) -> None:
+        if name is None:
+            return
+        name = name.strip()
+        if not name:
+            self._set_error("Name must not be empty")
+            return
+        self._agents[agent_id] = Agent(id=agent_id, name=name)
+        self._set_error("")
+        self._rebuild_options()
+
+    def action_delete(self) -> None:
+        agent_id = self._selected_agent_id()
+        if agent_id is None:
+            self._set_error("No agent selected")
+            return
+        agent = self._agents[agent_id]
+        self.app.push_screen(
+            ConfirmModal(
+                "Delete agent",
+                f"Delete agent '{agent.name} ({agent.id})'?\n\n"
+                f"Tasks assigned to '{agent.id}' keep their assignee value.",
+                confirm_label="Delete",
+            ),
+            lambda confirmed: self._on_delete_confirmed(agent_id, confirmed),
+        )
+
+    def _on_delete_confirmed(self, agent_id: str, confirmed: bool) -> None:
+        if not confirmed:
+            return
+        del self._agents[agent_id]
+        self._set_error("")
+        self._rebuild_options()
+
+    def action_rename(self) -> None:
+        agent_id = self._selected_agent_id()
+        if agent_id is None:
+            self._set_error("No agent selected")
+            return
+        agent = self._agents[agent_id]
+        self.app.push_screen(
+            TextPromptModal(
+                f"Rename agent '{agent.id}'", "Name", initial=agent.name
+            ),
+            lambda name: self._on_rename(agent_id, name),
+        )
+
+    def _on_rename(self, agent_id: str, name: str | None) -> None:
+        if name is None:
+            return
+        name = name.strip()
+        if not name:
+            self._set_error("Name must not be empty")
+            return
+        self._agents[agent_id] = Agent(id=agent_id, name=name)
+        self._set_error("")
+        self._rebuild_options()
+
+    def action_move_up(self) -> None:
+        self._move_highlight(-1)
+
+    def action_move_down(self) -> None:
+        self._move_highlight(1)
+
+    def action_close(self) -> None:
+        self.dismiss(dict(self._agents))
+
+
 # Help text: organized into categories with clear descriptions.
 # Each entry is (key, description). Categories are separated by headers.
 HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
@@ -568,6 +797,8 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("d", "Delete the selected task or folder"),
             ("c", "Cycle task status: new → implemented → complete"),
             ("D", "Edit task dependencies (same file only)"),
+            ("[ / ]", "Cycle task assignee backward / forward"),
+            ("g", "Manage agents (add, rename, delete)"),
         ],
     ),
     (
