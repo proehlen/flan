@@ -232,6 +232,12 @@ assignee = "vibe"          # omitted when unassigned; free text
   the reference entry; the child file is left on disk and becomes a
   standalone root (relinking it is future work). The root cannot be
   deleted.
+- **Dissolve folder** — alternative to delete offered in the folder delete
+  dialog (inline folders only, not references). Reparents the folder's
+  direct children and tasks to the folder's parent, then removes the
+  now-empty folder. The subtree is preserved; only the folder itself is
+  removed. Paths are unaffected (they are relative to the file's directory,
+  not the parent node). Cancel remains the focused default in the dialog.
 - Any operation that moves tasks across a file boundary (split, merge-back,
   dragging a task into a reference subtree) goes through unified boundary
   validation (see *Invariants*).
