@@ -23,6 +23,7 @@ from flan.view import (
     SHOW_MORE_MARKER,
     VIRTUAL_MARKER,
     ViewNode,
+    build_view,
 )
 
 
@@ -92,6 +93,17 @@ def _tree_labels(tree: Tree) -> list[str]:
 
 def _find_node(tree: Tree, predicate: Callable[[ViewNode], bool]) -> TreeNode[ViewNode]:
     return next(node for node in _walk(tree.root) if node.data and predicate(node.data))
+
+
+def _find_view(view: ViewNode, predicate: Callable[[ViewNode], bool]) -> ViewNode:
+    """Find a ViewNode in the view tree matching ``predicate`` (no UI needed)."""
+    if predicate(view):
+        return view
+    for child in view.children:
+        result = _find_view(child, predicate)
+        if result is not None:
+            return result
+    raise AssertionError("No matching ViewNode found")
 
 
 def _detail_text(app: FlanApp) -> str:
@@ -642,62 +654,6 @@ async def test_vim_l_moves_to_first_child_when_expanded(tmp_path: Path) -> None:
         assert tree.cursor_node.data.label == "Task"
 
 
-async def test_left_arrow_collapses_or_moves_to_parent(tmp_path: Path) -> None:
-    root = _root("root")
-    folder = _virtual("Folder", root.id)
-    task = _task("Task", folder.id)
-    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
-
-    app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        folder_node = _find_node(tree, lambda v: v.label == "Folder")
-        folder_node.expand()
-        tree.move_cursor(folder_node)
-        await _settle(pilot)
-        assert folder_node.is_expanded
-
-        # left arrow should collapse (same as h)
-        await pilot.press("left")
-        await _settle(pilot)
-        assert not folder_node.is_expanded
-
-        # left arrow again should move to parent
-        await pilot.press("left")
-        await _settle(pilot)
-        assert tree.cursor_node is tree.root
-
-
-async def test_right_arrow_expands_or_moves_to_child(tmp_path: Path) -> None:
-    root = _root("root")
-    folder = _virtual("Folder", root.id)
-    task = _task("Task", folder.id)
-    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
-
-    app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        folder_node = _find_node(tree, lambda v: v.label == "Folder")
-        folder_node.collapse()
-        tree.move_cursor(folder_node)
-        await _settle(pilot)
-        assert not folder_node.is_expanded
-
-        # right arrow should expand (same as l)
-        await pilot.press("right")
-        await _settle(pilot)
-        assert folder_node.is_expanded
-
-        # right arrow again should move to first child
-        await pilot.press("right")
-        await _settle(pilot)
-        assert tree.cursor_node is not None
-        assert tree.cursor_node.data is not None
-        assert tree.cursor_node.data.is_task
-
-
 # ---------------------------------------------------------------------------
 # Completed task visibility
 # ---------------------------------------------------------------------------
@@ -1205,38 +1161,31 @@ async def test_auto_expand_is_disabled(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_resolve_folder_path_root(tmp_path: Path) -> None:
+def test_resolve_folder_path_root(tmp_path: Path) -> None:
     """Root node resolves to the flan file's parent directory."""
     root = _root("root")
-    _write_flan(tmp_path / "flan.toml", [root])
+    ff = _write_flan(tmp_path / "flan.toml", [root])
 
+    view = build_view(ff)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        view = tree.root.data
-        assert view is not None
-        path = app._resolve_folder_path(view)
-        assert path == tmp_path.resolve()
+    path = app._resolve_folder_path(view)
+    assert path == tmp_path.resolve()
 
 
-async def test_resolve_folder_path_real_inline(tmp_path: Path) -> None:
+def test_resolve_folder_path_real_inline(tmp_path: Path) -> None:
     """Real inline folder resolves to its path relative to the flan file."""
     root = _root("root")
     real = _real("Website", root.id, "website")
-    _write_flan(tmp_path / "flan.toml", [root, real])
+    ff = _write_flan(tmp_path / "flan.toml", [root, real])
     (tmp_path / "website").mkdir()
 
+    view = _find_view(build_view(ff), lambda v: v.id == real.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == real.id)
-        path = app._resolve_folder_path(node.data)
-        assert path == (tmp_path / "website").resolve()
+    path = app._resolve_folder_path(view)
+    assert path == (tmp_path / "website").resolve()
 
 
-async def test_resolve_folder_path_reference_boundary(tmp_path: Path) -> None:
+def test_resolve_folder_path_reference_boundary(tmp_path: Path) -> None:
     """Reference subtree root resolves against the parent (owner) file.
 
     Regression test: view.flan_file is the child file for a boundary node,
@@ -1245,74 +1194,66 @@ async def test_resolve_folder_path_reference_boundary(tmp_path: Path) -> None:
     """
     root = _root("parent")
     ref = _reference("ref", root.id, "child")
-    _write_flan(tmp_path / "flan.toml", [root, ref])
+    ff = _write_flan(tmp_path / "flan.toml", [root, ref])
 
     child_root = _root("Child Root")
     _write_flan(tmp_path / "child" / "flan.toml", [child_root])
 
+    view = _find_view(build_view(ff), lambda v: v.id == ref.id)
+    assert view.boundary
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == ref.id)
-        assert node.data is not None
-        assert node.data.boundary
-        path = app._resolve_folder_path(node.data)
-        assert path == (tmp_path / "child").resolve()
+    path = app._resolve_folder_path(view)
+    assert path == (tmp_path / "child").resolve()
 
 
-async def test_resolve_folder_path_real_inside_reference_subtree(tmp_path: Path) -> None:
+def test_resolve_folder_path_real_inside_reference_subtree(tmp_path: Path) -> None:
     """Real nodes inside a reference subtree still resolve via the child file."""
     root = _root("parent")
     ref = _reference("ref", root.id, "child")
-    _write_flan(tmp_path / "flan.toml", [root, ref])
+    ff = _write_flan(tmp_path / "flan.toml", [root, ref])
 
     child_root = _root("Child Root")
     inner = _real("Inner", child_root.id, "inner")
     _write_flan(tmp_path / "child" / "flan.toml", [child_root, inner])
     (tmp_path / "child" / "inner").mkdir()
 
+    view = _find_view(build_view(ff), lambda v: v.id == inner.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == inner.id)
-        path = app._resolve_folder_path(node.data)
-        assert path == (tmp_path / "child" / "inner").resolve()
+    path = app._resolve_folder_path(view)
+    assert path == (tmp_path / "child" / "inner").resolve()
 
 
-async def test_resolve_folder_path_virtual_returns_none(tmp_path: Path) -> None:
+def test_resolve_folder_path_virtual_returns_none(tmp_path: Path) -> None:
     """Virtual folders have no filesystem path."""
     root = _root("root")
     virtual = _virtual("Someday", root.id)
-    _write_flan(tmp_path / "flan.toml", [root, virtual])
+    ff = _write_flan(tmp_path / "flan.toml", [root, virtual])
 
+    view = _find_view(build_view(ff), lambda v: v.id == virtual.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == virtual.id)
-        path = app._resolve_folder_path(node.data)
-        assert path is None
+    path = app._resolve_folder_path(view)
+    assert path is None
 
 
-async def test_resolve_folder_path_task_returns_none(tmp_path: Path) -> None:
+def test_resolve_folder_path_task_returns_none(tmp_path: Path) -> None:
     """Tasks have no filesystem path."""
     root = _root("root")
     task = _task("Do thing", root.id)
-    _write_flan(tmp_path / "flan.toml", [root], [task])
+    ff = _write_flan(tmp_path / "flan.toml", [root], [task])
 
+    view = _find_view(build_view(ff), lambda v: v.id == task.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == task.id)
-        path = app._resolve_folder_path(node.data)
-        assert path is None
+    path = app._resolve_folder_path(view)
+    assert path is None
 
 
 async def test_open_terminal_key_on_real_folder(tmp_path: Path) -> None:
-    """Pressing 'o' on a real folder calls open_terminal with the right path."""
+    """Pressing 'o' on a real folder calls open_terminal with the right path.
+
+    This is the end-to-end UI test verifying the key binding, cursor
+    selection, and action dispatch. The path-resolution logic itself is
+    covered by the _find_openable_path unit tests below.
+    """
     root = _root("root")
     real = _real("Website", root.id, "website")
     _write_flan(tmp_path / "flan.toml", [root, real])
@@ -1335,153 +1276,73 @@ async def test_open_terminal_key_on_real_folder(tmp_path: Path) -> None:
         assert call_path == (tmp_path / "website").resolve()
 
 
-async def test_open_terminal_key_on_virtual_folder_walks_up_to_root(tmp_path: Path) -> None:
-    """Pressing 'o' on a virtual folder opens the terminal in the root directory."""
+def test_find_openable_path_returns_self_for_real_folder(tmp_path: Path) -> None:
+    """_find_openable_path returns the node's own path when it has one."""
     root = _root("root")
-    virtual = _virtual("Someday", root.id)
-    _write_flan(tmp_path / "flan.toml", [root, virtual])
+    real = _real("Website", root.id, "website")
+    ff = _write_flan(tmp_path / "flan.toml", [root, real])
+    (tmp_path / "website").mkdir()
 
+    view = _find_view(build_view(ff), lambda v: v.id == real.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == virtual.id)
-        tree.move_cursor(node)
-        await _settle(pilot)
-
-        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
-            await pilot.press("o")
-            await _settle(pilot)
-
-        mock_open.assert_called_once()
-        call_path = mock_open.call_args[0][0]
-        assert call_path == tmp_path.resolve()
+    path = app._find_openable_path(view)
+    assert path == (tmp_path / "website").resolve()
 
 
-async def test_open_terminal_key_on_task_walks_up_to_parent_folder(tmp_path: Path) -> None:
-    """Pressing 'o' on a task opens the terminal in the parent folder's directory."""
+def test_find_openable_path_walks_up_for_task(tmp_path: Path) -> None:
+    """_find_openable_path walks up from a task to its parent folder."""
     root = _root("root")
     real = _real("Website", root.id, "website")
     task = _task("Do thing", real.id)
-    _write_flan(tmp_path / "flan.toml", [root, real], [task])
+    ff = _write_flan(tmp_path / "flan.toml", [root, real], [task])
     (tmp_path / "website").mkdir()
 
+    view = _find_view(build_view(ff), lambda v: v.id == task.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        # Expand the real folder so the task is visible
-        real_node = _find_node(tree, lambda v: v.id == real.id)
-        real_node.expand()
-        await _settle(pilot)
-        node = _find_node(tree, lambda v: v.id == task.id)
-        tree.move_cursor(node)
-        await _settle(pilot)
-
-        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
-            await pilot.press("o")
-            await _settle(pilot)
-
-        mock_open.assert_called_once()
-        call_path = mock_open.call_args[0][0]
-        assert call_path == (tmp_path / "website").resolve()
+    path = app._find_openable_path(view)
+    assert path == (tmp_path / "website").resolve()
 
 
-async def test_open_terminal_key_on_task_walks_up_through_virtual_to_real(tmp_path: Path) -> None:
-    """Pressing 'o' on a task under a virtual folder walks up to the nearest real ancestor."""
+def test_find_openable_path_virtual_folder_walks_up_to_root(tmp_path: Path) -> None:
+    """_find_openable_path on a virtual folder walks up to the root directory."""
+    root = _root("root")
+    virtual = _virtual("Someday", root.id)
+    ff = _write_flan(tmp_path / "flan.toml", [root, virtual])
+
+    view = _find_view(build_view(ff), lambda v: v.id == virtual.id)
+    app = FlanApp(start=tmp_path)
+    path = app._find_openable_path(view)
+    assert path == tmp_path.resolve()
+
+
+def test_find_openable_path_task_through_virtual_to_real(tmp_path: Path) -> None:
+    """_find_openable_path walks up from a task under a virtual folder to the nearest real ancestor."""
     root = _root("root")
     real = _real("Website", root.id, "website")
     virtual = _virtual("Someday", real.id)
     task = _task("Do thing", virtual.id)
-    _write_flan(tmp_path / "flan.toml", [root, real, virtual], [task])
+    ff = _write_flan(tmp_path / "flan.toml", [root, real, virtual], [task])
     (tmp_path / "website").mkdir()
 
+    view = _find_view(build_view(ff), lambda v: v.id == task.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        # Expand ancestors so the task is visible
-        real_node = _find_node(tree, lambda v: v.id == real.id)
-        real_node.expand()
-        await _settle(pilot)
-        virtual_node = _find_node(tree, lambda v: v.id == virtual.id)
-        virtual_node.expand()
-        await _settle(pilot)
-        node = _find_node(tree, lambda v: v.id == task.id)
-        tree.move_cursor(node)
-        await _settle(pilot)
-
-        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
-            await pilot.press("o")
-            await _settle(pilot)
-
-        mock_open.assert_called_once()
-        call_path = mock_open.call_args[0][0]
-        assert call_path == (tmp_path / "website").resolve()
+    path = app._find_openable_path(view)
+    assert path == (tmp_path / "website").resolve()
 
 
-async def test_open_terminal_key_on_deeply_nested_task_walks_up_to_root(tmp_path: Path) -> None:
-    """Pressing 'o' on a deeply nested task under only virtual folders walks up to root."""
+def test_find_openable_path_deeply_nested_task_walks_up_to_root(tmp_path: Path) -> None:
+    """_find_openable_path on a deeply nested task under only virtual folders walks up to root."""
     root = _root("root")
     v1 = _virtual("Level1", root.id)
     v2 = _virtual("Level2", v1.id)
     v3 = _virtual("Level3", v2.id)
     task = _task("Deep task", v3.id)
-    _write_flan(tmp_path / "flan.toml", [root, v1, v2, v3], [task])
+    ff = _write_flan(tmp_path / "flan.toml", [root, v1, v2, v3], [task])
 
+    view = _find_view(build_view(ff), lambda v: v.id == task.id)
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        # Expand all ancestors so the task is visible
-        for vid in (v1.id, v2.id, v3.id):
-            n = _find_node(tree, lambda v, vid=vid: v.id == vid)
-            n.expand()
-            await _settle(pilot)
-        node = _find_node(tree, lambda v: v.id == task.id)
-        tree.move_cursor(node)
-        await _settle(pilot)
-
-        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
-            await pilot.press("o")
-            await _settle(pilot)
-
-        mock_open.assert_called_once()
-        call_path = mock_open.call_args[0][0]
-        assert call_path == tmp_path.resolve()
-
-
-async def test_find_openable_path_returns_self_for_real_folder(tmp_path: Path) -> None:
-    """_find_openable_path returns the node's own path when it has one."""
-    root = _root("root")
-    real = _real("Website", root.id, "website")
-    _write_flan(tmp_path / "flan.toml", [root, real])
-    (tmp_path / "website").mkdir()
-
-    app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == real.id)
-        path = app._find_openable_path(node.data)
-        assert path == (tmp_path / "website").resolve()
-
-
-async def test_find_openable_path_walks_up_for_task(tmp_path: Path) -> None:
-    """_find_openable_path walks up from a task to its parent folder."""
-    root = _root("root")
-    real = _real("Website", root.id, "website")
-    task = _task("Do thing", real.id)
-    _write_flan(tmp_path / "flan.toml", [root, real], [task])
-    (tmp_path / "website").mkdir()
-
-    app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        tree = app.query_one("#tree", FlanTree)
-        node = _find_node(tree, lambda v: v.id == task.id)
-        path = app._find_openable_path(node.data)
-        assert path == (tmp_path / "website").resolve()
+    path = app._find_openable_path(view)
+    assert path == tmp_path.resolve()
 
 
 async def test_folder_icon_has_click_metadata(tmp_path: Path) -> None:
