@@ -285,6 +285,11 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - **Responsive layout:** in windows wider than 80 columns the detail pane
   sits beside the tree; at 80 columns or narrower it moves below the tree.
   The orientation switches live when the terminal is resized.
+- **Scrollable detail pane:** the detail pane is a `VerticalScroll` wrapping
+  a `Static`, so long task descriptions scroll into view (mouse wheel or
+  scrollbar) instead of truncating at the pane's height. The pane is not
+  focusable — the tree keeps keyboard focus — and the scroll position resets
+  to the top on each selection change.
 - **Vim-style tree navigation:** `h`/`j`/`k`/`l` (and arrow keys) navigate the
   tree without leaving the home row. `j`/`k` move the cursor down/up; `h`
   collapses an expanded folder or moves to the parent; `l` expands a collapsed

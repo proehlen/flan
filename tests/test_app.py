@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 import pytest
 from rich.text import Text
-from textual.widgets import Static, Tree
+from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
 from flan.app import (
     NARROW_LAYOUT_MAX_WIDTH,
+    DetailPane,
     FlanApp,
     FlanTree,
     MainContainer,
@@ -112,7 +113,7 @@ def _find_view(view: ViewNode, predicate: Callable[[ViewNode], bool]) -> ViewNod
 
 
 def _detail_text(app: FlanApp) -> str:
-    content = app.query_one("#detail", Static).content
+    content = app.query_one("#detail", DetailPane).content
     return content.plain if isinstance(content, Text) else str(content)
 
 
@@ -336,6 +337,98 @@ async def test_detail_panel_follows_cursor_highlight(tmp_path: Path) -> None:
         await _settle(pilot)
 
         assert "Shown on highlight" in _detail_text(app)
+
+
+# ---------------------------------------------------------------------------
+# Detail pane scrolling
+# ---------------------------------------------------------------------------
+
+
+async def test_detail_pane_is_scrollable_container(tmp_path: Path) -> None:
+    """The detail pane is a VerticalScroll, not a plain Static."""
+    root = _root("parent")
+    task = _task("Task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        detail = app.query_one("#detail", DetailPane)
+        assert detail.can_focus is False
+
+
+async def test_short_detail_does_not_overflow(tmp_path: Path) -> None:
+    """Short content leaves no scrollable range."""
+    root = _root("parent")
+    task = _task("Short", root.id, description="One line.")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        tree.move_cursor(_find_node(tree, lambda v: v.is_task))
+        await _settle(pilot)
+
+        detail = app.query_one("#detail", DetailPane)
+        assert detail.max_scroll_y == 0
+
+
+async def test_long_detail_overflows_and_scrolls(tmp_path: Path) -> None:
+    """A long description makes the pane scrollable (max_scroll_y > 0)."""
+    root = _root("parent")
+    long_description = "\n".join(f"Line {i} of a very long description." for i in range(100))
+    task = _task("Long", root.id, description=long_description)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        tree.move_cursor(_find_node(tree, lambda v: v.is_task))
+        await _settle(pilot)
+
+        detail = app.query_one("#detail", DetailPane)
+        assert detail.max_scroll_y > 0
+
+        # Scroll down and verify the position changes.
+        detail.scroll_to(y=10, animate=False)
+        await _settle(pilot)
+        assert detail.scroll_y > 0
+
+
+async def test_detail_scroll_resets_on_selection_change(tmp_path: Path) -> None:
+    """Switching selection resets the detail pane scroll position to top."""
+    root = _root("parent")
+    long_description = "\n".join(f"Line {i}." for i in range(100))
+    task_long = _task("Long task", root.id, description=long_description)
+    task_short = _task("Short task", root.id, description="Brief.")
+    _write_flan(tmp_path / "flan.toml", [root], [task_long, task_short])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        detail = app.query_one("#detail", DetailPane)
+
+        # Select the long task and scroll down.
+        tree.move_cursor(_find_node(tree, lambda v: v.is_task and v.label == "Long task"))
+        await _settle(pilot)
+        assert detail.max_scroll_y > 0
+        detail.scroll_to(y=10, animate=False)
+        await _settle(pilot)
+        assert detail.scroll_y > 0
+
+        # Switch to the short task — scroll resets to top.
+        tree.move_cursor(_find_node(tree, lambda v: v.is_task and v.label == "Short task"))
+        await _settle(pilot)
+        assert detail.scroll_y == 0
+
+        # Switch back to the long task — still at top.
+        tree.move_cursor(_find_node(tree, lambda v: v.is_task and v.label == "Long task"))
+        await _settle(pilot)
+        assert detail.scroll_y == 0
+        assert detail.max_scroll_y > 0
 
 
 # ---------------------------------------------------------------------------
@@ -1393,7 +1486,7 @@ async def test_wide_window_places_detail_beside_tree(tmp_path: Path) -> None:
         await _settle(pilot)
         main = app.query_one("#main", MainContainer)
         tree = app.query_one("#tree", FlanTree)
-        detail = app.query_one("#detail", Static)
+        detail = app.query_one("#detail", DetailPane)
         assert not main.has_class("narrow")
         # Side by side: same top row, detail to the right of the tree.
         assert detail.region.y == tree.region.y
@@ -1407,7 +1500,7 @@ async def test_narrow_window_places_detail_below_tree(tmp_path: Path) -> None:
         await _settle(pilot)
         main = app.query_one("#main", MainContainer)
         tree = app.query_one("#tree", FlanTree)
-        detail = app.query_one("#detail", Static)
+        detail = app.query_one("#detail", DetailPane)
         assert main.has_class("narrow")
         # Stacked: same left column, detail below the tree.
         assert detail.region.x == tree.region.x
@@ -1434,7 +1527,7 @@ async def test_resize_switches_layout_live(tmp_path: Path) -> None:
         await _settle(pilot)
         main = app.query_one("#main", MainContainer)
         tree = app.query_one("#tree", FlanTree)
-        detail = app.query_one("#detail", Static)
+        detail = app.query_one("#detail", DetailPane)
         assert not main.has_class("narrow")
 
         await pilot.resize_terminal(60, 40)
