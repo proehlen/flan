@@ -23,6 +23,8 @@ Key bindings (press ? in the TUI for a full help dialog):
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
+- [: cycle assignee backward   ]: cycle assignee forward
+- g: manage agents (add, rename, delete)
 
 Cut/paste moves tasks and folders within or across files. Cross-file moves
 go through boundary validation (dependency edges) and path recomputation
@@ -77,6 +79,7 @@ from textual.widgets._tree import TreeNode
 
 from flan.discovery import DiscoveryError, discover, match_node
 from flan.model import (
+    Agent,
     FlanFile,
     Node,
     NodeKind,
@@ -88,6 +91,7 @@ from flan.model import (
     load,
 )
 from flan.modals import (
+    AgentManagementModal,
     ConfirmModal,
     DependencyPickerModal,
     DirectoryPickerModal,
@@ -101,6 +105,7 @@ from flan.operations import (
     BoundaryViolationError,
     OperationError,
     PlacementError,
+    add_agent,
     add_real_folder,
     add_task,
     add_virtual_folder,
@@ -111,9 +116,12 @@ from flan.operations import (
     merge_back,
     move_node,
     move_task,
+    remove_agent,
+    rename_agent,
     rename_node,
     save_file,
     set_dependencies,
+    set_task_assignee,
     set_task_status,
     split,
     update_task,
@@ -164,6 +172,7 @@ def _task_state(task: Task) -> tuple:
         task.commit,
         task.status_changed_at,
         tuple(task.depends_on),
+        task.assignee,
     )
 
 
@@ -307,6 +316,9 @@ class FlanApp(App):
         Binding("H", "toggle_completed", "Toggle completed", show=False),
         Binding("i", "create_file", "Create file", show=False),
         Binding("o", "open_terminal", "Open terminal", show=False),
+        Binding("left_square_bracket", "assignee_prev", "Assignee prev", show=False),
+        Binding("right_square_bracket", "assignee_next", "Assignee next", show=False),
+        Binding("g", "manage_agents", "Agents", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -558,6 +570,8 @@ class FlanApp(App):
         task = view.task if view.is_task else None
         if task is not None and task.status == TaskStatus.COMPLETE:
             label_style = "dim strike"
+        if task is not None and task.assignee is not None:
+            parts.append((f"[{task.assignee}] ", "dim cyan"))
         parts.append((view.label, label_style))
         if task is not None:
             if task.status == TaskStatus.IMPLEMENTED:
@@ -595,6 +609,12 @@ class FlanApp(App):
         assert task is not None
         text = Text.assemble((task.label, "bold"), f"\nID: {view.short_id}")
         text.append(f"\nStatus: {task.status.value}")
+        if task.assignee is not None:
+            agent = view.flan_file.agents.get(task.assignee)
+            if agent is not None:
+                text.append(f"\nAssignee: {agent.name} ({task.assignee})")
+            else:
+                text.append(f"\nAssignee: {task.assignee}")
         if task.status_changed_at is not None:
             text.append(f"\nStatus changed: {task.status_changed_at.isoformat()}")
         if task.commit:
@@ -964,7 +984,10 @@ class FlanApp(App):
             return
         flan_file, node_id = target
         self.push_screen(
-            TaskFormModal(f"Add task to '{folder.label}'"),
+            TaskFormModal(
+                f"Add task to '{folder.label}'",
+                agents=list(flan_file.agents.values()),
+            ),
             lambda result: self._on_task_form(result, flan_file, node_id),
         )
 
@@ -991,6 +1014,7 @@ class FlanApp(App):
                     result.label,
                     description=result.description,
                     target_date=result.target_date,
+                    assignee=result.assignee,
                 )
                 if result.status != TaskStatus.NEW:
                     task = set_task_status(fresh, task.id, result.status)
@@ -1002,6 +1026,7 @@ class FlanApp(App):
                     label=result.label,
                     description=result.description,
                     target_date=result.target_date,
+                    assignee=result.assignee,
                 )
                 if result.status != task.status:
                     task = set_task_status(fresh, task_id, result.status)
@@ -1122,6 +1147,8 @@ class FlanApp(App):
                         task.target_date.isoformat() if task.target_date else ""
                     ),
                     status=task.status,
+                    assignee=task.assignee,
+                    agents=list(view.flan_file.agents.values()),
                 ),
                 lambda result: self._on_task_form(
                     result, view.flan_file, task.node, task_id=task.id
@@ -1462,6 +1489,160 @@ class FlanApp(App):
         self._save_and_track(fresh)
         self._notify_saved(fresh, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
         self._reload(focus_id=task.id)
+
+    # ------------------------------------------------------------------
+    # Assignee cycling ([ and ])
+    # ------------------------------------------------------------------
+
+    def _assignee_cycle_list(self, flan_file: FlanFile) -> list[str | None]:
+        """Build the cycle list: None (unassigned) + sorted agent IDs."""
+        return [None] + sorted(flan_file.agents.keys())
+
+    def _cycle_assignee(self, direction: int) -> None:
+        """Cycle the selected task's assignee forward (1) or backward (-1).
+
+        The cycle is: unassigned → agent1 → agent2 → ... → unassigned.
+        Only cycles through the file's agent master list; free-text
+        assignees not in the list are treated as unassigned for cycling
+        purposes (the next cycle step replaces them).
+        """
+        if not self._editing_allowed():
+            return
+        view = self._selected()
+        if view is None or view.is_show_more or not view.is_task or view.task is None:
+            self.notify("Select a task to change its assignee", severity="error")
+            return
+        task = view.task
+        flan_file = view.flan_file
+        cycle = self._assignee_cycle_list(flan_file)
+
+        current = task.assignee
+        # If the current assignee is free text (not in the master list),
+        # treat it as unassigned for cycling purposes.
+        if current is not None and current not in flan_file.agents:
+            current = None
+
+        try:
+            idx = cycle.index(current)
+        except ValueError:
+            idx = 0
+        next_idx = (idx + direction) % len(cycle)
+        next_assignee = cycle[next_idx]
+
+        fresh = self._check_freshness(flan_file, [task.id])
+        if fresh is None:
+            return
+        try:
+            updated = set_task_assignee(fresh, task.id, next_assignee)
+        except (OperationError, ValidationError) as error:
+            self._show_error("Assignee change failed", str(error))
+            return
+        self._save_and_track(fresh)
+        label = next_assignee or "unassigned"
+        self._notify_saved(
+            fresh, f"'{updated.label}' ({updated.id[:8]}) → assignee: {label}"
+        )
+        self._reload(focus_id=task.id)
+
+    def action_assignee_prev(self) -> None:
+        """Cycle assignee backward (key: [)."""
+        self._cycle_assignee(-1)
+
+    def action_assignee_next(self) -> None:
+        """Cycle assignee forward (key: ])."""
+        self._cycle_assignee(1)
+
+    # ------------------------------------------------------------------
+    # Agent management
+    # ------------------------------------------------------------------
+
+    def action_manage_agents(self) -> None:
+        """Open the agent management modal (key: g).
+
+        The modal edits an in-memory copy of the current file's agent
+        list. On close, the result is diffed against the original and
+        changes are applied with a freshness check.
+        """
+        if not self._editing_allowed():
+            return
+        view = self._selected()
+        if view is None:
+            return
+        # Determine which file's agents to manage: the file that owns the
+        # selected item's content (write-through for reference subtrees).
+        if view.is_task:
+            flan_file = view.flan_file
+        else:
+            target = self._content_target(view)
+            if target is None:
+                return
+            flan_file, _ = target
+
+        original = dict(flan_file.agents)
+        self.push_screen(
+            AgentManagementModal(
+                f"Manage agents — {flan_file.path.name}",
+                list(original.values()),
+            ),
+            lambda result: self._on_agents_changed(result, flan_file, original),
+        )
+
+    def _on_agents_changed(
+        self,
+        result: dict[str, Agent] | None,
+        flan_file: FlanFile,
+        original: dict[str, Agent],
+    ) -> None:
+        """Apply agent list changes from the management modal."""
+        if result is None:
+            return
+        if result == original:
+            return
+
+        # Freshness check: reload and verify the agent list hasn't changed
+        # externally since the modal opened.
+        try:
+            fresh = load(flan_file.path)
+        except (ValidationError, OSError) as error:
+            self._show_error("Reload failed", str(error))
+            return
+
+        fresh_agents = {
+            aid: (a.name) for aid, a in fresh.agents.items()
+        }
+        original_names = {
+            aid: (a.name) for aid, a in original.items()
+        }
+        if fresh_agents != original_names:
+            self._reload_preserving_state()
+            self._show_error(
+                "Change discarded",
+                "The agent list was modified externally (e.g., by a CLI "
+                "agent) while you were editing.\n\n"
+                "Your change was not applied. The view now shows the "
+                "current state — please reapply your change if still "
+                "needed.",
+            )
+            return
+
+        try:
+            # Remove agents that are gone.
+            for agent_id in original:
+                if agent_id not in result:
+                    remove_agent(fresh, agent_id)
+            # Add or rename agents.
+            for agent_id, agent in result.items():
+                if agent_id not in original:
+                    add_agent(fresh, agent_id, agent.name)
+                elif original[agent_id].name != agent.name:
+                    rename_agent(fresh, agent_id, agent.name)
+        except (OperationError, ValidationError) as error:
+            self._show_error("Agent change failed", str(error))
+            return
+
+        self._save_and_track(fresh)
+        self._notify_saved(fresh, "Updated agent list")
+        self._reload()
 
     # ------------------------------------------------------------------
     # Copy ID

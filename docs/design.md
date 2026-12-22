@@ -27,6 +27,37 @@ first usable release.
 - **Status**: `new` (default) → `implemented` → `complete`
 - Optional **commit** reference (hash), recorded when work is implemented
 - Optional **status_changed_at** timestamp (UTC), recorded on every status change
+- Optional **assignee** (free-text string), naming who the task is assigned
+  to. Rendered in the tree as a `[assignee]` prefix before the label.
+  Never validated against the agent master list — any string is valid.
+
+### Agents
+
+Each flan file may define a master list of agents via `[[agent]]` entries:
+
+```toml
+[[agent]]
+id = "vibe"       # short slug; used in [vibe] tree prefix and task assignee
+name = "Vibe"     # human-readable display name
+```
+
+- Agent IDs must be non-empty and must not contain `[` or `]` (those
+  characters would break the tree display format).
+- The master list is a convenience for quick assignment — it does not
+  restrict what can be entered as an assignee. Tasks may carry any
+  free-text assignee value, including values not in the master list.
+- The list is per-file. Reference subtrees have their own agent list in
+  their child file; assigning a task in a reference subtree picks from
+  that child file's list.
+- **Split** copies the parent's agent list into the child file.
+  **Merge back** merges the child's agents into the parent (adding any
+  that are new).
+- In the TUI: `g` opens the agent management modal (add / rename /
+  delete). `[` and `]` cycle the selected task's assignee backward /
+  forward through unassigned + the file's agent IDs. The task edit form
+  offers an "Assigned to" dropdown populated from the master list.
+- Deleting an agent from the master list does not clear it from tasks
+  that reference it — those tasks keep their free-text assignee value.
 
 Statuses track the life of a task. Agents (see *Agent interface*) may move
 a task between `new` and `implemented`, recording the commit hash of the
@@ -86,6 +117,10 @@ tasks in any manner they like.
   positions. Illustrative sketch:
 
 ```toml
+[[agent]]
+id = "vibe"
+name = "Vibe"
+
 [[node]]
 id = "0194e1a2-6b3c-7def-8a01-23456789abcd"  # root: implicit path = containing directory
 kind = "root"
@@ -115,6 +150,7 @@ depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
 status = "implemented"     # omitted when "new"
 commit = "a1b2c3d4e5f6"    # recorded when implemented
 status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status change
+assignee = "vibe"          # omitted when unassigned; free text
 ```
 
 - Reference nodes store only the path; the label always comes from the child

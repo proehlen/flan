@@ -64,6 +64,21 @@ class TaskStatus(StrEnum):
 
 
 @dataclass
+class Agent:
+    """A named assignee that tasks can be assigned to.
+
+    Agents form a per-file master list for quick assignment. The ``id`` is
+    a short slug used in the ``[id]`` tree prefix and stored in a task's
+    ``assignee`` field; ``name`` is the human-readable display name.
+    Assignment is never restricted to this list — any free-text value is
+    valid on a task.
+    """
+
+    id: str
+    name: str
+
+
+@dataclass
 class Task:
     """A single task within a flan file."""
 
@@ -76,6 +91,7 @@ class Task:
     status: TaskStatus = TaskStatus.NEW
     commit: str | None = None  # reference commit hash, set when implemented
     status_changed_at: datetime | None = None  # UTC timestamp of last status change
+    assignee: str | None = None  # free-text assignee (agent id); None = unassigned
 
 
 @dataclass
@@ -98,6 +114,7 @@ class FlanFile:
     path: Path  # absolute path to the flan.toml
     nodes: dict[str, Node] = field(default_factory=dict)
     tasks: dict[str, Task] = field(default_factory=dict)
+    agents: dict[str, Agent] = field(default_factory=dict)
 
     @property
     def root(self) -> Node:
@@ -211,7 +228,19 @@ def validate(flan_file: FlanFile) -> list[str]:
             errors.append(f"Dependency cycle detected involving task {task_id}")
             break
 
-    # 8. Kind-specific field validation
+    # 8. Agent IDs must be non-empty and must not contain brackets
+    #    (brackets would break the [assignee] tree display format)
+    for agent in flan_file.agents.values():
+        if not agent.id:
+            errors.append("Agent ID must not be empty")
+        if "[" in agent.id or "]" in agent.id:
+            errors.append(
+                f"Agent ID '{agent.id}' must not contain '[' or ']'"
+            )
+        if not agent.name:
+            errors.append(f"Agent '{agent.id}' must have a non-empty name")
+
+    # 9. Kind-specific field validation
     for node in nodes.values():
         if node.kind == NodeKind.ROOT:
             if node.path is not None:
@@ -305,7 +334,14 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         d["commit"] = task.commit
     if task.status_changed_at is not None:
         d["status_changed_at"] = task.status_changed_at.isoformat()
+    if task.assignee is not None:
+        d["assignee"] = task.assignee
     return d
+
+
+def _serialize_agent(agent: Agent) -> dict[str, Any]:
+    """Convert an Agent to a TOML-serializable dict."""
+    return {"id": agent.id, "name": agent.name}
 
 
 def _parse_node(d: dict[str, Any]) -> Node:
@@ -346,7 +382,13 @@ def _parse_task(d: dict[str, Any]) -> Task:
         status=TaskStatus(d["status"]) if "status" in d else TaskStatus.NEW,
         commit=d.get("commit"),
         status_changed_at=status_changed_at,
+        assignee=d.get("assignee"),
     )
+
+
+def _parse_agent(d: dict[str, Any]) -> Agent:
+    """Parse a dict into an Agent."""
+    return Agent(id=d["id"], name=d["name"])
 
 
 def _toml_escape(value: str) -> str:
@@ -363,6 +405,16 @@ def _toml_escape(value: str) -> str:
 def save(flan_file: FlanFile) -> None:
     """Save a FlanFile to its path as TOML."""
     lines: list[str] = []
+
+    for agent in flan_file.agents.values():
+        lines.append("[[agent]]")
+        d = _serialize_agent(agent)
+        for key, value in d.items():
+            if isinstance(value, str):
+                lines.append(f'{key} = "{_toml_escape(value)}"')
+            else:
+                lines.append(f"{key} = {value}")
+        lines.append("")
 
     for node in flan_file.nodes.values():
         lines.append("[[node]]")
@@ -401,6 +453,10 @@ def load(path: Path) -> FlanFile:
         data = tomllib.load(f)
 
     flan_file = FlanFile(path=path)
+
+    for agent_data in data.get("agent", []):
+        agent = _parse_agent(agent_data)
+        flan_file.agents[agent.id] = agent
 
     for node_data in data.get("node", []):
         node = _parse_node(node_data)

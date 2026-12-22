@@ -18,6 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from flan.model import (
+    Agent,
     FlanFile,
     Node,
     NodeKind,
@@ -393,6 +394,7 @@ def add_task(
     description: str | None = None,
     target_date: date | None = None,
     depends_on: list[str] | None = None,
+    assignee: str | None = None,
 ) -> Task:
     """Add a task to ``node_id``. Returns the new task."""
     if node_id not in flan_file.nodes:
@@ -405,6 +407,7 @@ def add_task(
         description=description,
         target_date=target_date,
         depends_on=depends_on or [],
+        assignee=assignee,
     )
     flan_file.tasks[task.id] = task
     _validate_after(flan_file)
@@ -446,12 +449,13 @@ def update_task(
     label: str,
     description: str | None,
     target_date: date | None,
+    assignee: str | None = None,
 ) -> Task:
-    """Full-update a task's label, description, and target date.
+    """Full-update a task's label, description, target date, and assignee.
 
     Unlike ``edit_task`` (partial update), every field is replaced; pass
-    None for description/target_date to clear them. Returns the updated
-    task.
+    None for description/target_date/assignee to clear them. Returns the
+    updated task.
     """
     if task_id not in flan_file.tasks:
         raise OperationError(f"Task {task_id} not found")
@@ -462,6 +466,26 @@ def update_task(
     task.label = label
     task.description = description
     task.target_date = target_date
+    task.assignee = assignee
+    _validate_after(flan_file)
+    return task
+
+
+def set_task_assignee(
+    flan_file: FlanFile,
+    task_id: str,
+    assignee: str | None,
+) -> Task:
+    """Set a task's assignee. Pass None to clear. Returns the updated task.
+
+    The assignee is free text — it does not need to match an entry in the
+    file's agent master list.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    task = flan_file.tasks[task_id]
+    task.assignee = assignee
     _validate_after(flan_file)
     return task
 
@@ -510,6 +534,64 @@ def delete_task(flan_file: FlanFile, task_id: str) -> None:
             task.depends_on.remove(task_id)
 
     _validate_after(flan_file)
+
+
+# ---------------------------------------------------------------------------
+# Agent operations
+# ---------------------------------------------------------------------------
+
+
+def add_agent(flan_file: FlanFile, agent_id: str, name: str) -> Agent:
+    """Add an agent to the file's master list. Returns the new agent.
+
+    Raises OperationError if the id is empty, contains brackets, or is
+    already in use.
+    """
+    agent_id = agent_id.strip()
+    name = name.strip()
+    if not agent_id:
+        raise OperationError("Agent ID must not be empty")
+    if "[" in agent_id or "]" in agent_id:
+        raise OperationError("Agent ID must not contain '[' or ']'")
+    if not name:
+        raise OperationError("Agent name must not be empty")
+    if agent_id in flan_file.agents:
+        raise OperationError(f"Agent '{agent_id}' already exists")
+
+    agent = Agent(id=agent_id, name=name)
+    flan_file.agents[agent_id] = agent
+    _validate_after(flan_file)
+    return agent
+
+
+def remove_agent(flan_file: FlanFile, agent_id: str) -> None:
+    """Remove an agent from the file's master list.
+
+    Tasks that reference this agent keep their free-text assignee value;
+    only the master-list entry is removed.
+    """
+    if agent_id not in flan_file.agents:
+        raise OperationError(f"Agent '{agent_id}' not found")
+    del flan_file.agents[agent_id]
+    _validate_after(flan_file)
+
+
+def rename_agent(flan_file: FlanFile, agent_id: str, new_name: str) -> Agent:
+    """Rename an agent's display name. Returns the updated agent.
+
+    The agent ID (used in task assignee values and tree prefixes) is
+    unchanged.
+    """
+    if agent_id not in flan_file.agents:
+        raise OperationError(f"Agent '{agent_id}' not found")
+    new_name = new_name.strip()
+    if not new_name:
+        raise OperationError("Agent name must not be empty")
+
+    agent = flan_file.agents[agent_id]
+    agent.name = new_name
+    _validate_after(flan_file)
+    return agent
 
 
 # ---------------------------------------------------------------------------
@@ -659,6 +741,11 @@ def split(
     child_dir.mkdir(parents=True, exist_ok=True)
     child_file = FlanFile(path=child_path)
 
+    # The child inherits the parent's agent master list so that assignee
+    # values on moved tasks remain backed by a known agent.
+    for agent in flan_file.agents.values():
+        child_file.agents[agent.id] = Agent(id=agent.id, name=agent.name)
+
     # The split node becomes the child's root
     child_root = Node(
         id=node.id,  # ID preserved
@@ -701,6 +788,7 @@ def split(
             status=task.status,
             commit=task.commit,
             status_changed_at=task.status_changed_at,
+            assignee=task.assignee,
         )
         child_file.tasks[tid] = moved_task
 
@@ -833,6 +921,11 @@ def merge_back(
         )
         flan_file.nodes[cid] = moved
 
+    # Merge the child's agents into the parent (add any that are new).
+    for agent in child_file.agents.values():
+        if agent.id not in flan_file.agents:
+            flan_file.agents[agent.id] = Agent(id=agent.id, name=agent.name)
+
     for tid, task in child_file.tasks.items():
         flan_file.tasks[tid] = Task(
             id=task.id,
@@ -844,6 +937,7 @@ def merge_back(
             status=task.status,
             commit=task.commit,
             status_changed_at=task.status_changed_at,
+            assignee=task.assignee,
         )
 
     # Convert reference → real inline

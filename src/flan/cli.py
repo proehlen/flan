@@ -100,6 +100,7 @@ def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
         "depends_on": task.depends_on,
         "node_id": task.node,
         "node_label": node.label if node else None,
+        "assignee": task.assignee,
     }
 
 
@@ -162,7 +163,11 @@ def cmd_list(args: argparse.Namespace) -> int:
         node_label = node.label if node else "?"
         status = f" [{t.status.value}]" if t.status != TaskStatus.NEW else ""
         commit = f" ({t.commit[:12]})" if t.commit else ""
-        print(f"{t.id[:SHORT_ID_LENGTH]}  {t.label}{status}{commit}  @ {node_label}")
+        assignee = f"[{t.assignee}] " if t.assignee else ""
+        print(
+            f"{t.id[:SHORT_ID_LENGTH]}  {assignee}{t.label}{status}{commit}"
+            f"  @ {node_label}"
+        )
         preview = description_preview(t.description)
         if preview is not None:
             print(f"{' ' * (SHORT_ID_LENGTH + 2)}{preview}")
@@ -183,6 +188,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     print(f"Label:          {task.label}")
     print(f"Node:           {node.label if node else '?'} ({task.node[:SHORT_ID_LENGTH]})")
     print(f"Status:         {task.status.value}")
+    print(f"Assignee:       {task.assignee or '-'}")
     print(f"Status changed: {task.status_changed_at.isoformat() if task.status_changed_at else '-'}")
     print(f"Commit:         {task.commit or '-'}")
     print(f"Target date:    {task.target_date or '-'}")

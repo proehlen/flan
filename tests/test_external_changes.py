@@ -71,9 +71,21 @@ def test_task_state_captures_all_persisted_fields() -> None:
         status=TaskStatus.IMPLEMENTED, commit="abc123",
         status_changed_at=ts,
         depends_on=["dep1", "dep2"],
+        assignee="vibe",
     )
     state = _task_state(t)
-    assert state == ("Label", "Desc", None, TaskStatus.IMPLEMENTED, "abc123", ts, ("dep1", "dep2"))
+    assert state == (
+        "Label", "Desc", None, TaskStatus.IMPLEMENTED, "abc123", ts,
+        ("dep1", "dep2"), "vibe",
+    )
+
+
+def test_task_state_detects_assignee_change() -> None:
+    t1 = Task(id="x", node="n", label="L", assignee="vibe")
+    t2 = Task(id="x", node="n", label="L", assignee="peter")
+    t3 = Task(id="x", node="n", label="L", assignee=None)
+    assert _task_state(t1) != _task_state(t2)
+    assert _task_state(t1) != _task_state(t3)
 
 
 def test_task_state_detects_status_change() -> None:
