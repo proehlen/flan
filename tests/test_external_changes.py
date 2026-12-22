@@ -23,6 +23,7 @@ from flan.model import (
     save,
 )
 from flan.operations import add_task, set_task_status
+from flan.view import build_view
 
 
 # ---------------------------------------------------------------------------
@@ -54,8 +55,8 @@ def _task(label: str, node_id: str, **kwargs) -> Task:
 
 
 async def _settle(pilot) -> None:
-    for _ in range(3):
-        await pilot.pause()
+    for _ in range(2):
+        await pilot.pause(0.001)
 
 
 # ---------------------------------------------------------------------------
@@ -219,33 +220,31 @@ async def test_check_freshness_detects_external_node_modification(tmp_path: Path
 # ---------------------------------------------------------------------------
 
 
-async def test_collect_loaded_paths_includes_top_file(tmp_path: Path) -> None:
+def test_collect_loaded_paths_includes_top_file(tmp_path: Path) -> None:
     root = _root("parent")
-    _write_flan(tmp_path / "flan.toml", [root])
+    ff = _write_flan(tmp_path / "flan.toml", [root])
 
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        paths = app._collect_loaded_paths()
-        assert tmp_path / "flan.toml" in paths
+    app.view_root = build_view(ff)
+    paths = app._collect_loaded_paths()
+    assert tmp_path / "flan.toml" in paths
 
 
-async def test_collect_loaded_paths_includes_reference_child(tmp_path: Path) -> None:
+def test_collect_loaded_paths_includes_reference_child(tmp_path: Path) -> None:
     root = _root("parent")
     ref = Node(
         id=str(uuid.uuid4()), kind=NodeKind.REFERENCE,
         label="ref", parent=root.id, path="child",
     )
-    _write_flan(tmp_path / "flan.toml", [root, ref])
+    ff = _write_flan(tmp_path / "flan.toml", [root, ref])
     child_root = _root("Child")
     _write_flan(tmp_path / "child" / "flan.toml", [child_root])
 
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-        paths = app._collect_loaded_paths()
-        assert tmp_path / "flan.toml" in paths
-        assert tmp_path / "child" / "flan.toml" in paths
+    app.view_root = build_view(ff)
+    paths = app._collect_loaded_paths()
+    assert tmp_path / "flan.toml" in paths
+    assert tmp_path / "child" / "flan.toml" in paths
 
 
 # ---------------------------------------------------------------------------
@@ -253,21 +252,16 @@ async def test_collect_loaded_paths_includes_reference_child(tmp_path: Path) -> 
 # ---------------------------------------------------------------------------
 
 
-async def test_save_and_track_updates_mtime_baseline(tmp_path: Path) -> None:
+def test_save_and_track_updates_mtime_baseline(tmp_path: Path) -> None:
     root = _root("parent")
     flan_path = tmp_path / "flan.toml"
     ff = _write_flan(flan_path, [root])
 
     app = FlanApp(start=tmp_path)
-    async with app.run_test() as pilot:
-        await _settle(pilot)
-
-        old_mtime = app._file_mtimes.get(flan_path)
-        app._save_and_track(ff)
-        new_mtime = app._file_mtimes.get(flan_path)
-        assert new_mtime is not None
-        # mtime should be updated (or at least present)
-        assert flan_path in app._file_mtimes
+    app._save_and_track(ff)
+    new_mtime = app._file_mtimes.get(flan_path)
+    assert new_mtime is not None
+    assert flan_path in app._file_mtimes
 
 
 # ---------------------------------------------------------------------------

@@ -98,10 +98,10 @@ def _find_node(tree: Tree, predicate: Callable[[ViewNode], bool]) -> TreeNode[Vi
     return next(node for node in _walk(tree.root) if node.data and predicate(node.data))
 
 
-async def _settle(pilot, rounds: int = 5) -> None:
+async def _settle(pilot, rounds: int = 2) -> None:
     """Let deferred callbacks (call_after_refresh) and messages process."""
     for _ in range(rounds):
-        await pilot.pause()
+        await pilot.pause(0.001)
 
 
 async def _select(pilot, app: FlanApp, predicate: Callable[[ViewNode], bool]) -> None:
