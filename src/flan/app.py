@@ -20,6 +20,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - t: attach directory to a virtual folder      c: cycle task status
 - y: copy the selected item's full ID to the clipboard
 - o: open a terminal in the nearest real folder's directory (walks up the tree)
+- R: refresh folder status lines   S: settings (folder status command)
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
@@ -41,6 +42,17 @@ Session state (expanded folders, cursor position, completed-task visibility)
 is persisted across sessions in the XDG state directory, keyed by flan file
 path. Saved on tree expansion/collapse, cursor movement, and quit; restored
 on next launch.
+
+Folder status lines: every folder with a filesystem path (root, real,
+reference) runs a user-configured shell command in its directory and shows
+the first output line (dim) after its tree label; the full output appears
+in the folder's detail panel. The command (default: vanilla git branch +
+unpushed commits; commonly overridden with e.g. `mygit --branch-status`)
+lives in the user-level config (~/.config/flan/config.json) — never in
+flan.toml files, since it is arbitrary shell execution. Statuses are
+computed in background threads (cached per folder path), and refresh at
+startup, on R, and when the window regains focus (terminals with focus
+reporting). Empty output, non-zero exit, or timeout shows nothing.
 
 Layout is responsive: in windows wider than 80 columns the detail pane sits
 beside the tree; at 80 columns or narrower it moves below the tree. The
@@ -70,12 +82,14 @@ via the status dropdown in the task edit form (``e``).
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from rich.style import Style
 from rich.text import Text
-from textual import events
+from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
@@ -84,6 +98,12 @@ from textual.widgets import Footer, Static, Tree
 from textual.widgets._tree import TreeNode
 
 from flan.discovery import DiscoveryError, discover, match_node
+from flan.folderstatus import (
+    FolderStatus,
+    get_status_command,
+    run_status_command,
+    set_status_command,
+)
 from flan.model import (
     Agent,
     FlanFile,
@@ -105,6 +125,7 @@ from flan.modals import (
     FolderDeleteResult,
     HelpModal,
     MessageModal,
+    SettingsModal,
     TaskFormModal,
     TaskFormResult,
     TextPromptModal,
@@ -388,6 +409,8 @@ class FlanApp(App):
         Binding("H", "toggle_completed", "Toggle completed", show=False),
         Binding("i", "create_file", "Create file", show=False),
         Binding("o", "open_terminal", "Open terminal", show=False),
+        Binding("R", "refresh_statuses", "Refresh status", show=False),
+        Binding("S", "settings", "Settings", show=False),
         Binding("left_square_bracket", "assignee_prev", "Assignee prev", show=False),
         Binding("right_square_bracket", "assignee_next", "Assignee next", show=False),
         Binding("g", "manage_agents", "Agents", show=False),
@@ -418,6 +441,23 @@ class FlanApp(App):
         # programmatically, which would otherwise cause a burst of redundant
         # writes on every launch.
         self._ui_ready: bool = False
+        # Folder status command (user-level config; None = disabled).
+        self._status_command: str | None = None
+        # Cached status results per resolved folder path (None = nothing shown).
+        self._status_cache: dict[Path, FolderStatus | None] = {}
+        # Folder paths with a status command currently running.
+        self._status_pending: set[Path] = set()
+        # View node id → resolved folder path (rebuilt on every view rebuild).
+        self._status_paths: dict[str, Path] = {}
+        # Folder path → view node ids displaying it.
+        self._status_nodes: dict[Path, list[str]] = {}
+        # Generation counter: results from an older command are discarded.
+        self._status_generation: int = 0
+        # Bounds concurrent status subprocesses.
+        self._status_semaphore = threading.Semaphore(4)
+        # Timestamp of the last pass that spawned workers, for debouncing
+        # forced refreshes (manual R / window refocus) into one burst.
+        self._last_status_schedule: float = 0.0
 
     def compose(self) -> ComposeResult:
         with MainContainer(id="main"):
@@ -481,6 +521,7 @@ class FlanApp(App):
         Also called after creating a first flan file, so the app opens
         the new file without a restart.
         """
+        self._status_command = get_status_command()
         tree = self.query_one("#tree", FlanTree)
         try:
             result = discover(self.start)
@@ -511,6 +552,7 @@ class FlanApp(App):
             expanded_completed=self._expanded_completed,
         )
         self._update_file_mtimes()
+        self._update_status_paths()
 
         root_view = self.view_root
         tree.root.label = self._label_for(root_view)
@@ -554,6 +596,8 @@ class FlanApp(App):
         self._flan_path = None
         self._index.clear()
         self._file_mtimes.clear()
+        self._status_paths.clear()
+        self._status_nodes.clear()
         tree = self.query_one("#tree", FlanTree)
         tree.root.label = Text("Flan — no file found", style="bold yellow")
         tree.root.remove_children()
@@ -655,6 +699,12 @@ class FlanApp(App):
             parts.append((f" {CONFLICT_MARKER}", "yellow"))
         elif view.state == NodeState.MISSING:
             parts.append((f" {MISSING_MARKER}", "red"))
+        if self._status_command is not None and not view.is_task:
+            path = self._status_paths.get(view.id)
+            if path is not None:
+                status = self._status_cache.get(path)
+                if status is not None and status.line:
+                    parts.append((f" {status.line}", "dim"))
         return Text.assemble(*parts)
 
     def _show_detail(self, view: ViewNode | None) -> None:
@@ -720,6 +770,13 @@ class FlanApp(App):
             text.append(f"\n{CONFLICT_MARKER}", style="yellow")
         elif view.state == NodeState.MISSING:
             text.append(f"\n{MISSING_MARKER}", style="red")
+        if self._status_command is not None:
+            path = self._status_paths.get(view.id)
+            if path is not None:
+                status = self._status_cache.get(path)
+                if status is not None:
+                    text.append("\n\n")
+                    text.append(status.detail, style="dim")
         return text
 
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[ViewNode]) -> None:
@@ -772,6 +829,7 @@ class FlanApp(App):
 
         self.view_root = view_root
         self._update_file_mtimes()
+        self._update_status_paths()
         tree = self.query_one("#tree", FlanTree)
         tree.root.remove_children()
         self._index.clear()
@@ -792,6 +850,144 @@ class FlanApp(App):
             ancestor = ancestor.parent
         self.call_after_refresh(tree.move_cursor, focus)
         self._show_detail(focus.data)
+
+    # ------------------------------------------------------------------
+    # Folder status command
+    # ------------------------------------------------------------------
+
+    def _update_status_paths(self, force: bool = False, debounce: bool = False) -> None:
+        """Map view nodes to folder paths and schedule status runs.
+
+        Rebuilt after every view rebuild so labels and the detail panel
+        resolve a node's folder path in O(1). Schedules a background run
+        for every folder path without a cached result yet — or for all of
+        them when ``force`` is set (manual refresh, window refocus).
+        Forced passes with ``debounce`` set (the automatic window-refocus
+        hook, not the explicit R key) within one second of the last
+        worker-spawning pass are skipped to collapse refresh bursts
+        (e.g. the focus event that arrives right after startup).
+        """
+        if self.view_root is None:
+            return
+        self._status_paths.clear()
+        self._status_nodes.clear()
+        stack = [self.view_root]
+        while stack:
+            view = stack.pop()
+            stack.extend(view.children)
+            if view.is_task or view.is_show_more:
+                continue
+            path = self._resolve_folder_path(view)
+            if path is None:
+                continue
+            self._status_paths[view.id] = path
+            self._status_nodes.setdefault(path, []).append(view.id)
+        if self._status_command is None:
+            return
+        now = time.monotonic()
+        if force and debounce and now - self._last_status_schedule < 1.0:
+            return
+        spawned = False
+        for path in self._status_nodes:
+            if path in self._status_pending:
+                continue
+            if not force and path in self._status_cache:
+                continue
+            if not path.is_dir():
+                continue
+            self._status_pending.add(path)
+            self._run_status_worker(path, self._status_generation, self._status_command)
+            spawned = True
+        if spawned:
+            self._last_status_schedule = now
+
+    @work(thread=True, name="folder-status")
+    def _run_status_worker(self, path: Path, generation: int, command: str) -> None:
+        """Run the status command for one folder off the UI thread."""
+        with self._status_semaphore:
+            result = run_status_command(command, path)
+        try:
+            self.call_from_thread(self._apply_status_result, path, generation, result)
+        except RuntimeError:
+            pass  # app is shutting down
+
+    def _apply_status_result(
+        self, path: Path, generation: int, result: FolderStatus | None
+    ) -> None:
+        """Store a finished status run and update affected labels (UI thread)."""
+        if generation != self._status_generation:
+            # Stale result from a previous command; the pending marker
+            # belongs to the current generation, so leave it alone.
+            return
+        self._status_pending.discard(path)
+        self._status_cache[path] = result
+        node_ids = self._status_nodes.get(path, [])
+        for node_id in node_ids:
+            tree_node = self._index.get(node_id)
+            if tree_node is not None and tree_node.data is not None:
+                tree_node.label = self._label_for(tree_node.data)
+        selected = self._selected()
+        if selected is not None and selected.id in node_ids:
+            self._show_detail(selected)
+
+    def _relabel_all(self) -> None:
+        """Rebuild every tree label (e.g. after the status command changes)."""
+        for tree_node in self._index.values():
+            if tree_node.data is not None:
+                tree_node.label = self._label_for(tree_node.data)
+
+    def action_refresh_statuses(self) -> None:
+        """Refresh all folder status lines (key: R)."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        if self._status_command is None:
+            self.notify(
+                "Folder statuses are disabled — set a command in Settings (S)",
+                severity="warning",
+            )
+            return
+        if self.view_root is None:
+            return
+        self._update_status_paths(force=True)
+        self.notify("Refreshing folder statuses…", timeout=2)
+
+    def on_app_focus(self, event: events.AppFocus) -> None:
+        """Refresh folder statuses when the window regains focus.
+
+        Covers the workflow of pressing 'o', working in the opened
+        terminal, and closing it: flan regains focus and the statuses
+        re-run. AppFocus only arrives on terminals with focus reporting
+        (DECSET 1004); elsewhere this never fires and the manual R key
+        is the refresh path.
+        """
+        if self.view_root is not None and self._status_command is not None:
+            self._update_status_paths(force=True, debounce=True)
+
+    def action_settings(self) -> None:
+        """Open the settings dialog (key: S)."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        current = self._status_command or ""
+
+        def on_settings_result(command: str | None) -> None:
+            if command is None:
+                return
+            set_status_command(command)
+            self._status_command = get_status_command()
+            # Results still in flight came from the previous command.
+            self._status_generation += 1
+            self._status_pending.clear()
+            self._status_cache.clear()
+            self._last_status_schedule = 0.0  # bypass the refresh debounce
+            if self.view_root is not None:
+                self._update_status_paths(force=True)
+            self._relabel_all()
+            selected = self._selected()
+            if selected is not None:
+                self._show_detail(selected)
+            self.notify("Settings saved", timeout=2)
+
+        self.push_screen(SettingsModal(current), on_settings_result)
 
     # ------------------------------------------------------------------
     # External change detection
