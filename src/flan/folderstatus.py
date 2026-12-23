@@ -13,10 +13,8 @@ the default command uses vanilla git, but the user can point it at any
 tool (e.g. ``mygit --branch-status``) without flan duplicating that
 tool's logic.
 
-Config location: ``$XDG_CONFIG_HOME/flan/config.json`` (default
-``~/.config/flan/config.json``). ``FLAN_CONFIG`` overrides the file
-path and ``FLAN_CONFIG_DIR`` the directory (mirroring mygit's
-``MYGIT_CONFIG`` / ``MYGIT_CONFIG_DIR``, primarily for tests).
+The config file itself (location, loading, saving) lives in
+``config.py``; the helpers are re-exported here for convenience.
 
 Known keys:
 
@@ -36,12 +34,25 @@ Output contract for the command:
 
 from __future__ import annotations
 
-import json
-import os
 import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from flan.config import config_dir, config_file, load_config, save_config
+
+__all__ = [
+    "DEFAULT_STATUS_COMMAND",
+    "STATUS_TIMEOUT",
+    "FolderStatus",
+    "config_dir",
+    "config_file",
+    "load_config",
+    "save_config",
+    "get_status_command",
+    "set_status_command",
+    "run_status_command",
+]
 
 # Vanilla-git default: branch name on line 1, unpushed commits (vs the
 # configured upstream) as further lines. The trailing `true` keeps the
@@ -66,46 +77,6 @@ class FolderStatus:
 
     line: str  # first non-empty stdout line — shown in the tree label
     detail: str  # full stdout (stripped) — shown in the detail panel
-
-
-def config_dir() -> Path:
-    """Return the user-level config directory for flan."""
-    override = os.environ.get("FLAN_CONFIG_DIR")
-    if override:
-        return Path(override)
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg:
-        return Path(xdg) / "flan"
-    return Path.home() / ".config" / "flan"
-
-
-def config_file() -> Path:
-    """Return the user-level config file path for flan."""
-    override = os.environ.get("FLAN_CONFIG")
-    if override:
-        return Path(override)
-    return config_dir() / "config.json"
-
-
-def load_config() -> dict:
-    """Load the user-level config. Missing/invalid files yield {}."""
-    try:
-        with open(config_file(), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, dict):
-            return data
-    except (OSError, json.JSONDecodeError):
-        pass
-    return {}
-
-
-def save_config(cfg: dict) -> None:
-    """Write the user-level config, creating the directory if needed."""
-    path = config_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh, indent=2)
-        fh.write("\n")
 
 
 def get_status_command() -> str | None:

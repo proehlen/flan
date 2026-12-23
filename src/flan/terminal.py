@@ -15,6 +15,7 @@ maintain a mapping of known terminals to their directory-flag syntax.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -43,23 +44,79 @@ KNOWN_TERMINALS: list[tuple[str, str, str]] = [
     ("st", "shell", ""),
 ]
 
+# How each known "flag"-style terminal accepts a command to run inside
+# it (used when open_terminal is given a command). Styles:
+#   "args"     — command as trailing argv: <term> <dir-flag> <dir> sh -c <script>
+#   "e"        — <term> <dir-flag> <dir> -e sh -c <script>
+#   "dashdash" — <term> <dir-flag> <dir> -- sh -c <script>
+#   "estring"  — <term> <dir-flag> <dir> -e "sh -c <quoted script>"
+#                (terminals whose -e takes a single command string)
+# "shell"-style terminals (xterm & friends) always wrap via
+# -e sh -c 'cd <dir> && <script>' and need no entry here. Unknown
+# terminals default to "e" (the xterm convention).
+COMMAND_STYLES: dict[str, str] = {
+    "kitty": "args",
+    "foot": "args",
+    "alacritty": "e",
+    "konsole": "e",
+    "ghostty": "e",
+    "wezterm": "dashdash",
+    "gnome-terminal": "dashdash",
+    "mate-terminal": "dashdash",
+    "xfce4-terminal": "estring",
+    "tilix": "estring",
+    "terminator": "estring",
+}
+
 
 class TerminalNotFoundError(Exception):
     """Raised when no suitable terminal emulator can be found."""
 
 
 def _build_command(
-    executable: str, name: str, style: str, flag: str, directory: Path
+    executable: str,
+    name: str,
+    style: str,
+    flag: str,
+    directory: Path,
+    command: str | None = None,
 ) -> list[str]:
-    """Build the command list for launching a terminal in a directory."""
-    if style == "flag":
-        # Split flag in case it contains spaces (e.g. "start --cwd")
-        flag_parts = flag.split()
-        return [executable] + flag_parts + [str(directory)]
-    else:
-        # Shell-wrapped: terminal -e sh -c 'cd /path && exec $SHELL'
-        shell = os.environ.get("SHELL", "/bin/sh")
-        return [executable, "-e", "sh", "-c", f"cd {directory} && exec {shell}"]
+    """Build the command list for launching a terminal in a directory.
+
+    With ``command=None`` this is the plain "open a shell here" form.
+    With a command, the terminal runs ``sh -c '<command>; exec $SHELL'``
+    in the directory, so the user lands back in a shell when the command
+    exits — the same end state as a plain open, plus the command run.
+    """
+    if command is None:
+        if style == "flag":
+            # Split flag in case it contains spaces (e.g. "start --cwd")
+            flag_parts = flag.split()
+            return [executable] + flag_parts + [str(directory)]
+        else:
+            # Shell-wrapped: terminal -e sh -c 'cd /path && exec $SHELL'
+            shell = os.environ.get("SHELL", "/bin/sh")
+            return [executable, "-e", "sh", "-c", f"cd {directory} && exec {shell}"]
+
+    shell = os.environ.get("SHELL", "/bin/sh")
+    script = f"{command}; exec {shell}"
+    if style == "shell":
+        return [
+            executable,
+            "-e",
+            "sh",
+            "-c",
+            f"cd {shlex.quote(str(directory))} && {script}",
+        ]
+    base = [executable] + flag.split() + [str(directory)]
+    cmd_style = COMMAND_STYLES.get(name, "e")
+    if cmd_style == "args":
+        return base + ["sh", "-c", script]
+    if cmd_style == "dashdash":
+        return base + ["--", "sh", "-c", script]
+    if cmd_style == "estring":
+        return base + ["-e", "sh -c " + shlex.quote(script)]
+    return base + ["-e", "sh", "-c", script]
 
 
 def _find_terminal() -> tuple[str, str, str, str] | None:
@@ -105,11 +162,14 @@ def detect_terminal() -> str | None:
     return name
 
 
-def open_terminal(directory: Path) -> str:
+def open_terminal(directory: Path, command: str | None = None) -> str:
     """Open a terminal emulator in the given directory.
 
     Args:
         directory: The directory to open the terminal in.
+        command: Optional shell command to run inside the terminal. After
+            it exits, an interactive shell keeps the terminal open in the
+            same directory.
 
     Returns:
         The name of the terminal emulator that was launched.
@@ -130,7 +190,7 @@ def open_terminal(directory: Path) -> str:
         )
 
     path, name, style, flag = result
-    cmd = _build_command(path, name, style, flag, directory)
+    cmd = _build_command(path, name, style, flag, directory, command)
 
     try:
         subprocess.Popen(cmd, cwd=str(directory))
