@@ -903,6 +903,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "View",
         [
             ("H", "Cycle completed task visibility: last 5 → hidden → all"),
+            ("z", "Focus mode: hide completed, collapse empty folders, expand active"),
             ("y", "Copy the selected item's full ID to the clipboard"),
             ("R", "Refresh folder status lines"),
             ("Click 📁/📄", "Open a terminal in that folder's directory"),

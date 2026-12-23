@@ -392,6 +392,13 @@ Default suggestion: `./<slugified-label>`, created if missing.
   completed tasks for that folder. The `H` key cycles global visibility
   through three states: default (first 5 per folder), hidden (no completed
   tasks shown), and all (every completed task shown everywhere).
+- **Focus mode (`z`):** a single keypress that hides all completed tasks
+  (same as `H` cycling to "hidden"), collapses every folder whose subtree
+  has zero non-completed tasks (`open_count == 0`), and expands all other
+  folders to reveal new and implemented tasks. The root folder always stays
+  expanded. Since `open_count` is independent of completed-task visibility
+  (completed tasks contribute 0 either way), the target expansion state is
+  computed from the current view tree before reloading.
 - **Manual task reordering:** new tasks can be reordered within their
   status group with `shift+k` (move up) and `shift+j` (move down) —
   capitals follow the vim `j`/`k` direction convention. The task swaps
