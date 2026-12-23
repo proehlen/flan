@@ -76,6 +76,11 @@ Mouse behavior:
 - Single-click on a real-folder icon (📁/📄): open a terminal in the nearest
   real folder's directory (walks up the tree from the clicked node)
 
+The ▶/▼ toggle icons carry a U+FE0E text-presentation variation selector so
+Rich and the terminal agree on their 1-cell width — without it, terminals
+that render ▶ as a wide emoji would shift click detection onto the adjacent
+folder icon.
+
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
 recording a commit hash); changing status (including to complete) is
@@ -289,6 +294,15 @@ class FlanTree(Tree[ViewNode]):
     # Prevent single-click on a label from toggling expansion.
     auto_expand = False
 
+    # Override Textual's default toggle icons with explicit text-presentation
+    # variation selectors (U+FE0E). Without them, ▶/▼ have ambiguous width:
+    # Rich calculates 1 cell (East Asian Width = Neutral) but many terminals
+    # render them as 2-cell emoji. The mismatch shifts click detection so that
+    # clicks on the visual toggle icon land on the adjacent folder icon's
+    # cells. U+FE0E forces both Rich and the terminal to agree on 1-cell width.
+    ICON_NODE = "▶\uFE0E "
+    ICON_NODE_EXPANDED = "▼\uFE0E "
+
     BINDINGS = [
         Binding("j", "cursor_down", "Down", show=False),
         Binding("k", "cursor_up", "Up", show=False),
@@ -312,6 +326,7 @@ class FlanTree(Tree[ViewNode]):
         every class in the MRO, and the base handler would toggle a second
         time on icon clicks (canceling out our toggle).
         """
+        event.prevent_default()
         async with self.lock:
             meta = event.style.meta
             if "line" not in meta:
@@ -336,8 +351,6 @@ class FlanTree(Tree[ViewNode]):
                 # Single click on the label — select only, no toggle.
                 self.cursor_line = cursor_line
                 await self.run_action("select_cursor")
-
-        event.prevent_default()
 
     def action_collapse_or_parent(self) -> None:
         """Collapse the current node, or move to parent if already collapsed."""

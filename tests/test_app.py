@@ -1391,6 +1391,56 @@ async def test_single_click_on_toggle_icon_toggles_folder(tmp_path: Path) -> Non
         assert not folder_node.is_expanded
 
 
+async def test_single_click_on_toggle_icon_of_real_folder_does_not_open_terminal(tmp_path: Path) -> None:
+    """Clicking the ▶/▼ icon on a real folder toggles only — no terminal.
+
+    Regression test for the bug where clicking the toggle icon on a real
+    folder (📁) opened a terminal instead of only toggling expand/collapse.
+    The fix overrides Textual's toggle icons with a U+FE0E text-presentation
+    variation selector so Rich and the terminal agree on 1-cell width,
+    keeping the toggle icon's click metadata cleanly separated from the
+    adjacent folder icon's metadata.
+    """
+    root = _root("root")
+    real = _real("Website", root.id, "website")
+    task = _task("Task", real.id)
+    _write_flan(tmp_path / "flan.toml", [root, real], [task])
+    (tmp_path / "website").mkdir()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        folder_node = _find_node(tree, lambda v: v.label == "Website")
+
+        # Clicking the toggle icon (x=4-5) toggles without opening a terminal.
+        folder_node.collapse()
+        await _settle(pilot)
+        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
+            await pilot.click(FlanTree, offset=(ICON_X, folder_node.line))
+            await _settle(pilot)
+        assert folder_node.is_expanded
+        mock_open.assert_not_called()
+
+        # Clicking the folder icon (x=6+, the 📁) opens a terminal.
+        with patch("flan.app.open_terminal", return_value="kitty") as mock_open:
+            await pilot.click(FlanTree, offset=(ICON_X + 2, folder_node.line))
+            await _settle(pilot)
+        mock_open.assert_called_once()
+
+
+async def test_toggle_icons_use_text_presentation_variation_selector() -> None:
+    """FlanTree overrides Textual's toggle icons with U+FE0E (text presentation).
+
+    Without the variation selector, ▶/▼ have ambiguous width: Rich calculates
+    1 cell but many terminals render them as 2-cell emoji, shifting click
+    detection onto the adjacent folder icon. U+FE0E forces consistent 1-cell
+    rendering in both Rich and the terminal.
+    """
+    assert FlanTree.ICON_NODE == "▶\uFE0E "
+    assert FlanTree.ICON_NODE_EXPANDED == "▼\uFE0E "
+
+
 async def test_single_click_on_task_label_selects_without_side_effects(tmp_path: Path) -> None:
     """Single-clicking a task label selects it (tasks can't expand anyway)."""
     root = _root("root")
