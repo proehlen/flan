@@ -536,6 +536,58 @@ def delete_task(flan_file: FlanFile, task_id: str) -> None:
     _validate_after(flan_file)
 
 
+def reorder_task(flan_file: FlanFile, task_id: str, direction: str) -> Task:
+    """Move a new task up or down within its group in file order.
+
+    Only tasks with status ``new`` can be reordered. The task swaps places
+    with the previous (``direction="up"``) or next (``direction="down"``)
+    new task belonging to the same node, in the file's task order. Tasks
+    of other nodes or statuses keep their relative positions. Since the
+    view renders new tasks in file order, the swap is directly visible in
+    the TUI and persists across save/load cycles.
+
+    Returns the moved task.
+
+    Raises:
+        OperationError: if the task is not found, is not new, the direction
+            is invalid, or the task is already at the top/bottom of its
+            group.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+    if direction not in ("up", "down"):
+        raise OperationError(f"Invalid direction: {direction!r}")
+
+    task = flan_file.tasks[task_id]
+    if task.status != TaskStatus.NEW:
+        raise OperationError(
+            f"Only new tasks can be reordered (task '{task.label}' is {task.status})"
+        )
+
+    # Candidate swap partners: new tasks of the same node, in file order.
+    order = list(flan_file.tasks)
+    group = [
+        tid
+        for tid in order
+        if flan_file.tasks[tid].node == task.node
+        and flan_file.tasks[tid].status == TaskStatus.NEW
+    ]
+    index = group.index(task_id)
+    partner_index = index - 1 if direction == "up" else index + 1
+    if partner_index < 0 or partner_index >= len(group):
+        edge = "top" if direction == "up" else "bottom"
+        raise OperationError(f"Task '{task.label}' is already at the {edge} of its group")
+
+    # Swap the two tasks' positions in the file's global task order.
+    partner_id = group[partner_index]
+    i, j = order.index(task_id), order.index(partner_id)
+    order[i], order[j] = order[j], order[i]
+    flan_file.tasks = {tid: flan_file.tasks[tid] for tid in order}
+
+    _validate_after(flan_file)
+    return task
+
+
 # ---------------------------------------------------------------------------
 # Agent operations
 # ---------------------------------------------------------------------------

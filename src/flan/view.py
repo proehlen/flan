@@ -88,7 +88,7 @@ def build_view(
     back to the path when the child is missing.
 
     Within each folder, implemented tasks sort first, then new tasks
-    (sorted alphabetically by label, case-insensitive), then completed
+    (both preserving file order), then completed
     tasks last. Completed tasks are ordered by ``status_changed_at``
     descending (most recently completed first). Tasks without a timestamp
     sort to the bottom. By default only the
@@ -184,7 +184,7 @@ def _add_children(
     """Append child folders (then tasks) of ``node`` to ``view``.
 
     Tasks are sorted with implemented tasks first (preserving file order),
-    then new tasks (sorted alphabetically by label, case-insensitive),
+    then new tasks (also preserving file order),
     then completed tasks last. Completed tasks are sorted by
     ``status_changed_at`` descending (most recently completed first);
     tasks without a timestamp sort to the bottom. Completed tasks are limited to ``COMPLETED_TASK_LIMIT`` per
@@ -226,8 +226,7 @@ def _add_children(
         task_view.parent = view
         view.children.append(task_view)
 
-    # Then new tasks, sorted alphabetically by label (case-insensitive).
-    new_tasks.sort(key=lambda t: t.label.lower())
+    # Then new tasks (preserving file order).
     for task in new_tasks:
         task_view = _build_task(task, flan_file)
         task_view.parent = view

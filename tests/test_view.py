@@ -18,6 +18,7 @@ from flan.model import (
     load,
     save,
 )
+from flan.operations import add_task
 from flan.view import COMPLETED_TASK_LIMIT, SHOW_MORE_MARKER, build_view
 
 
@@ -277,7 +278,7 @@ def test_implemented_tasks_sort_first_completed_last(tmp_path: Path) -> None:
     view = build_view(load(tmp_path / "flan.toml"))
 
     labels = [c.label for c in view.children]
-    # Implemented tasks first (in file order), then new tasks (alphabetical),
+    # Implemented tasks first (in file order), then new tasks (file order),
     # then completed.
     assert labels == [
         "Implemented task",
@@ -289,14 +290,14 @@ def test_implemented_tasks_sort_first_completed_last(tmp_path: Path) -> None:
     ]
 
 
-def test_new_tasks_sorted_alphabetically(tmp_path: Path) -> None:
-    """New tasks sort alphabetically by label, case-insensitive."""
+def test_new_tasks_preserve_file_order(tmp_path: Path) -> None:
+    """New tasks render in file order, not sorted by label."""
     root = _root("parent")
     task_zebra = _task("Zebra", root.id, status=TaskStatus.NEW)
     task_apple = _task("apple", root.id, status=TaskStatus.NEW)
     task_banana = _task("Banana", root.id, status=TaskStatus.NEW)
     task_cherry = _task("cherry", root.id, status=TaskStatus.NEW)
-    # Written in non-alphabetical order to prove sorting happens.
+    # Written in non-alphabetical order to prove file order is kept.
     _write_flan(
         tmp_path / "flan.toml",
         [root],
@@ -306,7 +307,49 @@ def test_new_tasks_sorted_alphabetically(tmp_path: Path) -> None:
     view = build_view(load(tmp_path / "flan.toml"))
 
     labels = [c.label for c in view.children]
-    assert labels == ["apple", "Banana", "cherry", "Zebra"]
+    assert labels == ["Zebra", "apple", "Banana", "cherry"]
+
+
+def test_new_task_added_appends_at_end_of_group(tmp_path: Path) -> None:
+    """A task added to a folder lands at the end of its new-task group."""
+    root = _root("parent")
+    first = _task("First", root.id, status=TaskStatus.NEW)
+    second = _task("Second", root.id, status=TaskStatus.NEW)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], [first, second])
+
+    flan_file = load(flan_path)
+    added = add_task(flan_file, root.id, "Added later")
+    save(flan_file)
+
+    view = build_view(load(flan_path))
+
+    labels = [c.label for c in view.children]
+    assert labels == ["First", "Second", "Added later"]
+    assert view.children[-1].id == added.id
+
+
+def test_task_order_stable_across_save_and_reload(tmp_path: Path) -> None:
+    """Closing and reopening a flan file shows the identical task order."""
+    root = _root("parent")
+    tasks = [
+        _task("Zebra", root.id, status=TaskStatus.NEW),
+        _task("Implemented", root.id, status=TaskStatus.IMPLEMENTED),
+        _task("apple", root.id, status=TaskStatus.NEW),
+        _task("Done", root.id, status=TaskStatus.COMPLETE),
+        _task("Banana", root.id, status=TaskStatus.NEW),
+    ]
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], tasks)
+
+    labels_before = [c.label for c in build_view(load(flan_path)).children]
+
+    # Simulate closing and reopening: save the loaded file, reload from disk.
+    flan_file = load(flan_path)
+    save(flan_file)
+    labels_after = [c.label for c in build_view(load(flan_path)).children]
+
+    assert labels_after == labels_before
 
 
 def test_completed_tasks_limited_to_five_by_default(tmp_path: Path) -> None:

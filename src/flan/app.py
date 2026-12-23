@@ -149,6 +149,7 @@ from flan.operations import (
     remove_agent,
     rename_agent,
     rename_node,
+    reorder_task,
     save_file,
     set_dependencies,
     set_task_assignee,
@@ -414,6 +415,8 @@ class FlanApp(App):
         Binding("left_square_bracket", "assignee_prev", "Assignee prev", show=False),
         Binding("right_square_bracket", "assignee_next", "Assignee next", show=False),
         Binding("g", "manage_agents", "Agents", show=False),
+        Binding("K", "move_task_up", "Move task up", show=False),
+        Binding("J", "move_task_down", "Move task down", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -1782,6 +1785,47 @@ class FlanApp(App):
             return
         self._save_and_track(fresh)
         self._notify_saved(fresh, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
+        self._reload(focus_id=task.id)
+
+    # ------------------------------------------------------------------
+    # Task reordering (shift+k / shift+j)
+    # ------------------------------------------------------------------
+
+    def action_move_task_up(self) -> None:
+        """Move the selected new task up within its group (key: K, shift+k)."""
+        self._reorder_selected("up")
+
+    def action_move_task_down(self) -> None:
+        """Move the selected new task down within its group (key: J, shift+j)."""
+        self._reorder_selected("down")
+
+    def _reorder_selected(self, direction: str) -> None:
+        """Swap the selected new task with its neighbour in file order.
+
+        Only new tasks can be reordered. The new order is written to the
+        flan file immediately, so it persists across save/load cycles and
+        the cursor follows the moved task.
+        """
+        if not self._editing_allowed():
+            return
+        view = self._selected()
+        if view is None or view.is_show_more or not view.is_task or view.task is None:
+            self.notify("Select a task to reorder", severity="error")
+            return
+        flan_file = view.flan_file
+        fresh = self._check_freshness(flan_file, [view.task.id])
+        if fresh is None:
+            return
+        try:
+            task = reorder_task(fresh, view.task.id, direction)
+        except OperationError as error:
+            # Routine feedback: not a new task, or already at the group edge.
+            self.notify(str(error), severity="warning")
+            return
+        except ValidationError as error:
+            self._show_error("Reorder failed", str(error))
+            return
+        self._save_and_track(fresh)
         self._reload(focus_id=task.id)
 
     # ------------------------------------------------------------------

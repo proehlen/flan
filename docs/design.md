@@ -344,8 +344,8 @@ Default suggestion: `./<slugified-label>`, created if missing.
   memory; `x` for cut is a common TUI convention that avoids conflicting
   with `d` (delete). Only one item is on the clipboard at a time.
 - **Task sorting within folders:** implemented tasks appear first
-  (preserving file order), then new tasks (sorted alphabetically by
-  label, case-insensitive), then completed tasks last. Completed tasks
+  (preserving file order), then new tasks (also preserving file order),
+  then completed tasks last. Completed tasks
   are ordered by `status_changed_at`
   descending (most recently completed first; tasks without a timestamp
   sort to the bottom). By default only the first 5 completed tasks are
@@ -354,6 +354,15 @@ Default suggestion: `./<slugified-label>`, created if missing.
   completed tasks for that folder. The `H` key cycles global visibility
   through three states: default (first 5 per folder), hidden (no completed
   tasks shown), and all (every completed task shown everywhere).
+- **Manual task reordering:** new tasks can be reordered within their
+  status group with `shift+k` (move up) and `shift+j` (move down) —
+  capitals follow the vim `j`/`k` direction convention. The task swaps
+  places with the previous/next new task in the same folder, in file
+  order; tasks of other folders or statuses keep their relative
+  positions. The new order is written to the flan file immediately, so
+  it is stable across save/load cycles, and newly added tasks (`a`)
+  always appear at the end of their group. Implemented and completed
+  tasks keep their existing sort orders and cannot be reordered.
 - **Session state persistence:** the TUI remembers which folders were
   expanded, the cursor position, and completed-task visibility settings
   across sessions. State is stored per flan file in the XDG state directory

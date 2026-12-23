@@ -37,6 +37,7 @@ from flan.operations import (
     move_node,
     move_task,
     rename_node,
+    reorder_task,
     set_dependencies,
     set_task_status,
     split,
@@ -490,6 +491,135 @@ def test_task_round_trip(tmp_path: Path) -> None:
     assert loaded_task.label == "Write docs"
     assert loaded_task.description == "Document the API"
     assert loaded_task.target_date == date(2025, 6, 1)
+
+
+# ---------------------------------------------------------------------------
+# Reorder task (new tasks only, within their status group)
+# ---------------------------------------------------------------------------
+
+
+def _labels_in_file_order(ff: FlanFile) -> list[str]:
+    """Task labels in the file's task order."""
+    return [t.label for t in ff.tasks.values()]
+
+
+def test_reorder_task_move_down(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    a = add_task(ff, root_id, "A")
+    add_task(ff, root_id, "B")
+    add_task(ff, root_id, "C")
+
+    reorder_task(ff, a.id, "down")
+
+    assert _labels_in_file_order(ff) == ["B", "A", "C"]
+
+
+def test_reorder_task_move_up(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    add_task(ff, root_id, "A")
+    add_task(ff, root_id, "B")
+    c = add_task(ff, root_id, "C")
+
+    reorder_task(ff, c.id, "up")
+
+    assert _labels_in_file_order(ff) == ["A", "C", "B"]
+
+
+def test_reorder_task_up_at_top_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    a = add_task(ff, root_id, "A")
+    add_task(ff, root_id, "B")
+
+    with pytest.raises(OperationError, match="already at the top"):
+        reorder_task(ff, a.id, "up")
+
+    assert _labels_in_file_order(ff) == ["A", "B"]
+
+
+def test_reorder_task_down_at_bottom_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    add_task(ff, root_id, "A")
+    b = add_task(ff, root_id, "B")
+
+    with pytest.raises(OperationError, match="already at the bottom"):
+        reorder_task(ff, b.id, "down")
+
+    assert _labels_in_file_order(ff) == ["A", "B"]
+
+
+def test_reorder_task_single_task_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    only = add_task(ff, ff.root.id, "Only")
+
+    with pytest.raises(OperationError, match="already at the top"):
+        reorder_task(ff, only.id, "up")
+    with pytest.raises(OperationError, match="already at the bottom"):
+        reorder_task(ff, only.id, "down")
+
+
+def test_reorder_task_non_new_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    implemented = add_task(ff, root_id, "Impl")
+    set_task_status(ff, implemented.id, TaskStatus.IMPLEMENTED)
+    add_task(ff, root_id, "New")
+
+    with pytest.raises(OperationError, match="Only new tasks"):
+        reorder_task(ff, implemented.id, "down")
+
+
+def test_reorder_task_unknown_task_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+
+    with pytest.raises(OperationError, match="not found"):
+        reorder_task(ff, "nonexistent", "up")
+
+
+def test_reorder_task_invalid_direction_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = add_task(ff, ff.root.id, "A")
+
+    with pytest.raises(OperationError, match="Invalid direction"):
+        reorder_task(ff, task.id, "sideways")
+
+
+def test_reorder_task_swaps_only_within_same_node_and_status(tmp_path: Path) -> None:
+    """Reordering skips other folders' tasks and other statuses."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    other = _add_virtual(ff, root_id, "Other")
+    a = add_task(ff, root_id, "A")
+    other_task = add_task(ff, other.id, "Other task")
+    impl = add_task(ff, root_id, "Impl")
+    set_task_status(ff, impl.id, TaskStatus.IMPLEMENTED)
+    b = add_task(ff, root_id, "B")
+    # File order: A, Other task, Impl, B
+
+    reorder_task(ff, a.id, "down")
+
+    # A swaps with B (the next new task of the same node), jumping over
+    # the other folder's task and the implemented task in file order.
+    assert _labels_in_file_order(ff) == ["B", "Other task", "Impl", "A"]
+    # The other folder's task keeps its position relative to Impl.
+    assert ff.tasks[other_task.id].node == other.id
+
+
+def test_reorder_task_persists_across_save_load(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    a = add_task(ff, root_id, "A")
+    add_task(ff, root_id, "B")
+    add_task(ff, root_id, "C")
+    reorder_task(ff, a.id, "down")
+    save(ff)
+
+    loaded = load(ff.path)
+
+    assert _labels_in_file_order(loaded) == ["B", "A", "C"]
 
 
 # ---------------------------------------------------------------------------
