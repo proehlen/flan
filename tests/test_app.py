@@ -1064,6 +1064,117 @@ async def test_toggle_completed_key_cycles_to_show_all(tmp_path: Path) -> None:
         assert any(SHOW_MORE_MARKER in l for l in labels)
 
 
+async def test_focus_key_hides_completed_and_collapses_empty_folders(
+    tmp_path: Path,
+) -> None:
+    """z: hide completed, collapse folders with 0 open tasks, expand others."""
+    root = _root("parent")
+    # Folder with open tasks.
+    active = _virtual("active", root.id)
+    # Folder with only completed tasks (open_count == 0).
+    done_folder = _virtual("done-folder", root.id)
+    # Nested folder inside active, also with open tasks.
+    nested = _virtual("nested", active.id)
+    # Nested folder inside done-folder, also all completed.
+    done_nested = _virtual("done-nested", done_folder.id)
+
+    task_new = _task("New task", active.id, status=TaskStatus.NEW)
+    task_impl = _task("Impl task", nested.id, status=TaskStatus.IMPLEMENTED)
+    task_done1 = _task("Done A", root.id, status=TaskStatus.COMPLETE)
+    task_done2 = _task("Done B", done_folder.id, status=TaskStatus.COMPLETE)
+    task_done3 = _task("Done C", done_nested.id, status=TaskStatus.COMPLETE)
+
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, active, done_folder, nested, done_nested],
+        [task_new, task_impl, task_done1, task_done2, task_done3],
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        # Expand everything first so we can verify focus collapses correctly.
+        for node in _walk(tree.root):
+            if node.data and not node.data.is_task:
+                node.expand()
+        await _settle(pilot)
+
+        # Before focus: completed tasks visible, all folders expanded.
+        labels = _tree_labels(tree)
+        assert any("Done A" in l for l in labels)
+        assert any("Done B" in l for l in labels)
+
+        # Press z for focus mode.
+        await pilot.press("z")
+        await _settle(pilot)
+
+        # Completed tasks are hidden.
+        labels = _tree_labels(tree)
+        assert not any("Done A" in l for l in labels)
+        assert not any("Done B" in l for l in labels)
+        assert not any("Done C" in l for l in labels)
+
+        # Open tasks are visible (their folders were expanded).
+        assert any("New task" in l for l in labels)
+        assert any("Impl task" in l for l in labels)
+
+        # Folders with open tasks are expanded.
+        active_node = _find_node(tree, lambda v: v.label == "active")
+        nested_node = _find_node(tree, lambda v: v.label == "nested")
+        assert active_node.is_expanded
+        assert nested_node.is_expanded
+
+        # Folders with zero open tasks are collapsed.
+        done_folder_node = _find_node(tree, lambda v: v.label == "done-folder")
+        done_nested_node = _find_node(tree, lambda v: v.label == "done-nested")
+        assert not done_folder_node.is_expanded
+        assert not done_nested_node.is_expanded
+
+
+async def test_focus_key_root_always_expanded(tmp_path: Path) -> None:
+    """Even when the root has zero open tasks, it stays expanded."""
+    root = _root("parent")
+    task_done = _task("Done A", root.id, status=TaskStatus.COMPLETE)
+    _write_flan(tmp_path / "flan.toml", [root], [task_done])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        await pilot.press("z")
+        await _settle(pilot)
+
+        assert tree.root.is_expanded
+        # Completed task is hidden.
+        labels = _tree_labels(tree)
+        assert not any("Done A" in l for l in labels)
+
+
+async def test_focus_key_noop_when_modal_open(tmp_path: Path) -> None:
+    """Focus key is ignored while a modal is open."""
+    root = _root("parent")
+    task_new = _task("New task", root.id, status=TaskStatus.NEW)
+    _write_flan(tmp_path / "flan.toml", [root], [task_new])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+
+        # Open help modal, then try focus.
+        await pilot.press("question_mark")
+        await _settle(pilot)
+        await pilot.press("z")
+        await _settle(pilot)
+
+        # Modal is still open (focus was a no-op).
+        from flan.modals import HelpModal
+
+        assert isinstance(app.screen, HelpModal)
+
+
 async def test_show_more_node_detail_panel(tmp_path: Path) -> None:
     root = _root("parent")
     tasks = [

@@ -28,6 +28,7 @@ Key bindings (press ? in the TUI for a full help dialog):
   detached. Custom keys override built-in bindings; ? lists them.
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
+- z: focus mode (hide completed, collapse empty folders, expand active ones)
 - i: create a first flan file (only offered when no file is found)
 - [: cycle assignee backward   ]: cycle assignee forward
 - g: manage agents (add, rename, delete)
@@ -439,6 +440,7 @@ class FlanApp(App):
         Binding("p", "paste", "Paste", show=False),
         Binding("escape", "cancel_cut", "Cancel cut", show=False),
         Binding("H", "toggle_completed", "Toggle completed", show=False),
+        Binding("z", "focus", "Focus", show=False),
         Binding("i", "create_file", "Create file", show=False),
         Binding("o", "open_terminal", "Open terminal", show=False),
         Binding("R", "refresh_statuses", "Refresh status", show=False),
@@ -2494,6 +2496,49 @@ class FlanApp(App):
                 ids.add(view.id)
             stack.extend(view.children)
         return ids
+
+    def action_focus(self) -> None:
+        """Focus mode: show only open tasks, hide everything else (key: z).
+
+        One keypress:
+        1. Hides all completed tasks (same as H cycling to "hidden").
+        2. Collapses every folder with zero non-completed tasks in its
+           subtree (its ``open_count`` is 0).
+        3. Expands all other folders to reveal new and implemented tasks.
+
+        The root folder always stays expanded. ``open_count`` is independent
+        of completed-task visibility (completed tasks contribute 0 either
+        way), so the current view tree is sufficient to compute the target
+        expansion state before reloading.
+        """
+        if isinstance(self.screen, ModalScreen):
+            return
+        if self.view_root is None:
+            return
+
+        tree = self.query_one("#tree", FlanTree)
+        cursor_id = (
+            tree.cursor_node.data.id
+            if tree.cursor_node is not None and tree.cursor_node.data is not None
+            else None
+        )
+
+        # Compute target expansion: root + every folder with open tasks.
+        expanded: set[str] = {self.view_root.id}
+        stack = [self.view_root]
+        while stack:
+            view = stack.pop()
+            for child in view.children:
+                if not child.is_task and not child.is_show_more:
+                    if child.open_count > 0:
+                        expanded.add(child.id)
+                    stack.append(child)
+
+        self._hide_completed = True
+        self._expanded_completed.clear()
+        self._expanded_ids = expanded
+        self._reload(focus_id=cursor_id)
+        self.notify("Focus: open tasks only", timeout=2)
 
     # ------------------------------------------------------------------
     # Quit
