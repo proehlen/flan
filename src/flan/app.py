@@ -72,11 +72,14 @@ Tree navigation (vim-style, also arrow keys):
 Mouse behavior:
 - Single-click on a label: select only (no expand/collapse)
 - Double-click on a label: toggle expand/collapse
-- Single-click on the ▶/▼ icon: toggle expand/collapse (clicks within the
-  icon's expected cell range always toggle, tolerating terminal cell-width
-  mismatches that could otherwise shift clicks onto the folder icon)
+- Single-click on the ▶/▼ icon: toggle expand/collapse
 - Single-click on a real-folder icon (📁/📄): open a terminal in the nearest
   real folder's directory (walks up the tree from the clicked node)
+
+The ▶/▼ toggle icons carry a U+FE0E text-presentation variation selector so
+Rich and the terminal agree on their 1-cell width — without it, terminals
+that render ▶ as a wide emoji would shift click detection onto the adjacent
+folder icon.
 
 Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
@@ -291,6 +294,15 @@ class FlanTree(Tree[ViewNode]):
     # Prevent single-click on a label from toggling expansion.
     auto_expand = False
 
+    # Override Textual's default toggle icons with explicit text-presentation
+    # variation selectors (U+FE0E). Without them, ▶/▼ have ambiguous width:
+    # Rich calculates 1 cell (East Asian Width = Neutral) but many terminals
+    # render them as 2-cell emoji. The mismatch shifts click detection so that
+    # clicks on the visual toggle icon land on the adjacent folder icon's
+    # cells. U+FE0E forces both Rich and the terminal to agree on 1-cell width.
+    ICON_NODE = "▶\uFE0E "
+    ICON_NODE_EXPANDED = "▼\uFE0E "
+
     BINDINGS = [
         Binding("j", "cursor_down", "Down", show=False),
         Binding("k", "cursor_up", "Up", show=False),
@@ -329,16 +341,8 @@ class FlanTree(Tree[ViewNode]):
                 self._toggle_node(node)
             elif meta.get("flan_folder_icon", False):
                 # Click on a real-folder icon (📁/📄) — open a terminal.
-                # However, terminal cell-width mismatches (e.g. ▶ rendered
-                # as a wide emoji) can shift the visual toggle icon over
-                # the folder icon's cells in Rich's model. When the click
-                # x falls within the toggle icon's expected range, treat
-                # it as a toggle click instead of opening a terminal.
-                if self._click_within_toggle_icon(node, event.x):
-                    self._toggle_node(node)
-                else:
-                    self.cursor_line = cursor_line
-                    self.app.action_open_terminal()
+                self.cursor_line = cursor_line
+                self.app.action_open_terminal()
             elif event.chain >= 2:
                 # Double-click on the label — toggle expansion.
                 self.cursor_line = cursor_line
@@ -347,31 +351,6 @@ class FlanTree(Tree[ViewNode]):
                 # Single click on the label — select only, no toggle.
                 self.cursor_line = cursor_line
                 await self.run_action("select_cursor")
-
-    def _click_within_toggle_icon(self, node: TreeNode[ViewNode], x: int) -> bool:
-        """Check whether a click at widget-x ``x`` falls on the toggle icon.
-
-        The ▶/▼ toggle icon sits immediately after the indentation guides.
-        For a node at depth ``d`` (root = 0), the guides occupy
-        ``d * guide_depth`` cells and the toggle icon occupies the next
-        2 cells ("▶ " / "▼ "). We extend the range by one extra cell on
-        the right to tolerate terminals that render ▶/▼ as wide (2-cell)
-        characters, which would otherwise shift clicks onto the adjacent
-        folder icon's cells.
-
-        Returns True only for expandable nodes (leaf nodes have no toggle
-        icon).
-        """
-        if not node.allow_expand:
-            return False
-        depth = 0
-        current = node.parent
-        while current is not None:
-            depth += 1
-            current = current.parent
-        toggle_start = depth * self.guide_depth
-        toggle_end = toggle_start + 3  # 2 cells + 1 cell tolerance
-        return toggle_start <= x < toggle_end
 
     def action_collapse_or_parent(self) -> None:
         """Collapse the current node, or move to parent if already collapsed."""
