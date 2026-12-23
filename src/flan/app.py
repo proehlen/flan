@@ -2259,7 +2259,9 @@ class FlanApp(App):
                 )
                 return
             try:
-                terminal_name = open_terminal(path, command=expanded)
+                terminal_name = open_terminal(
+                    path, command=expanded, close_on_exit=command.close_on_exit
+                )
                 self.notify(f"Opened {terminal_name} in {path}", timeout=3)
             except TerminalNotFoundError as e:
                 self.notify(str(e), severity="error", timeout=10)

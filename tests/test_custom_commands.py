@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Input, Static
+from textual.widgets import Checkbox, Input, Static
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp, FlanTree
@@ -139,6 +139,44 @@ async def test_custom_key_opens_terminal_with_expanded_command(
         assert kwargs["command"] == (
             f"vibe pick up {task.id} in {shlex.quote(str(folder))}"
         )
+        assert kwargs["close_on_exit"] is False
+
+
+async def test_custom_key_close_on_exit_passed_to_open_terminal(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """close_on_exit: true is forwarded to open_terminal."""
+    _write_commands(
+        isolated_flan_config,
+        [
+            {
+                "key": "v",
+                "command": "vibe pick up {id}",
+                "terminal": True,
+                "close_on_exit": True,
+                "description": "Vibe (close after)",
+            }
+        ],
+    )
+    _, _, task = _project(tmp_path)
+    folder = (tmp_path / "website").resolve()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.pause()
+
+        with patch("flan.app.open_terminal") as mock_open:
+            await pilot.press("v")
+            await pilot.pause()
+
+        mock_open.assert_called_once()
+        args, kwargs = mock_open.call_args
+        assert args[0] == folder
+        assert kwargs["command"] == f"vibe pick up {task.id}"
+        assert kwargs["close_on_exit"] is True
 
 
 async def test_custom_key_overrides_builtin_open_terminal(
@@ -413,6 +451,7 @@ async def test_settings_dialog_adds_command(
         modal.query_one("#form-key", Input).value = "v"
         modal.query_one("#form-command", Input).value = "vibe pick up {id}"
         modal.query_one("#form-description", Input).value = "Vibe"
+        modal.query_one("#form-close-on-exit", Checkbox).value = True
         await pilot.click("#form-save")
         await pilot.pause()
         await pilot.click("#save")
@@ -425,9 +464,11 @@ async def test_settings_dialog_adds_command(
                 "command": "vibe pick up {id}",
                 "terminal": True,
                 "description": "Vibe",
+                "close_on_exit": True,
             }
         ]
         assert [c.key for c in app._custom_commands] == ["v"]
+        assert app._custom_commands[0].close_on_exit is True
 
         # The new binding works without a restart.
         with patch("flan.app.open_terminal") as mock_open:
@@ -435,6 +476,7 @@ async def test_settings_dialog_adds_command(
             await pilot.pause()
         mock_open.assert_called_once()
         assert mock_open.call_args.kwargs["command"] == f"vibe pick up {root.id}"
+        assert mock_open.call_args.kwargs["close_on_exit"] is True
 
 
 async def test_settings_dialog_rejects_duplicate_key(
@@ -582,3 +624,45 @@ async def test_end_to_end_terminal_launch(
     script = argv[3]
     assert script.startswith(f"cd {shlex.quote(str(folder))} && echo hello {task.id}")
     assert "; exec " in script
+
+
+async def test_end_to_end_terminal_launch_close_on_exit(
+    tmp_path: Path, isolated_flan_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """close_on_exit: true omits '; exec $SHELL' from the terminal script."""
+    log = tmp_path / "terminal-argv.txt"
+    fake_term = tmp_path / "fake-term"
+    fake_term.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + str(log) + "\n", encoding="utf-8"
+    )
+    fake_term.chmod(0o755)
+    monkeypatch.setenv("TERMINAL", str(fake_term))
+
+    _write_commands(
+        isolated_flan_config,
+        [
+            {
+                "key": "v",
+                "command": "echo hello {id}",
+                "terminal": True,
+                "close_on_exit": True,
+            }
+        ],
+    )
+    _, _, task = _project(tmp_path)
+    folder = (tmp_path / "website").resolve()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        await _wait_for(pilot, log)
+
+    argv = log.read_text(encoding="utf-8").splitlines()
+    assert argv[:3] == ["-e", "sh", "-c"]
+    script = argv[3]
+    assert script.startswith(f"cd {shlex.quote(str(folder))} && echo hello {task.id}")
+    assert "; exec " not in script
+    assert script.endswith(f"echo hello {task.id}")

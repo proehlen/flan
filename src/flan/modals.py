@@ -932,9 +932,9 @@ class SettingsModal(ModalScreen[SettingsResult | None]):
 
     The custom commands section lists the configured keybindings with
     Add / Edit / Delete buttons; each entry is edited in an inline form
-    (key, command, description, terminal checkbox). Returns a
-    SettingsResult on save, or None on cancel. Enter in the status
-    command input saves everything; Escape cancels.
+    (key, command, description, terminal checkbox, close-on-exit checkbox).
+    Returns a SettingsResult on save, or None on cancel. Enter in the
+    status command input saves everything; Escape cancels.
     """
 
     CSS = DIALOG_CSS + """
@@ -1046,6 +1046,11 @@ SettingsModal { align: center middle; }
                     value=True,
                     id="form-terminal",
                 )
+                yield Checkbox(
+                    "Close the terminal when the command finishes",
+                    value=False,
+                    id="form-close-on-exit",
+                )
                 yield Label("", id="form-error")
                 with Horizontal(id="form-buttons"):
                     yield Button("Save entry", variant="primary", id="form-save")
@@ -1069,6 +1074,8 @@ SettingsModal { align: center middle; }
             text += f" — {command.description or command.command}"
             if not command.terminal:
                 text += " (no terminal)"
+            elif command.close_on_exit:
+                text += " (closes on exit)"
             option_list.add_option(Option(Text(text), id=str(index)))
         if option_list.option_count:
             option_list.highlighted = 0
@@ -1091,12 +1098,14 @@ SettingsModal { align: center middle; }
             self.query_one("#form-command", Input).value = ""
             self.query_one("#form-description", Input).value = ""
             self.query_one("#form-terminal", Checkbox).value = True
+            self.query_one("#form-close-on-exit", Checkbox).value = False
         else:
             command = self._commands[index]
             self.query_one("#form-key", Input).value = command.key
             self.query_one("#form-command", Input).value = command.command
             self.query_one("#form-description", Input).value = command.description
             self.query_one("#form-terminal", Checkbox).value = command.terminal
+            self.query_one("#form-close-on-exit", Checkbox).value = command.close_on_exit
         self.query_one("#form-key", Input).focus()
 
     def _hide_form(self) -> None:
@@ -1108,6 +1117,7 @@ SettingsModal { align: center middle; }
         command = self.query_one("#form-command", Input).value.strip()
         description = self.query_one("#form-description", Input).value.strip()
         terminal = self.query_one("#form-terminal", Checkbox).value
+        close_on_exit = self.query_one("#form-close-on-exit", Checkbox).value
         error = self.query_one("#form-error", Label)
         if not key:
             error.update("Key must not be empty")
@@ -1120,7 +1130,11 @@ SettingsModal { align: center middle; }
                 error.update(f"Key {key!r} is already assigned")
                 return
         entry = Command(
-            key=key, command=command, terminal=terminal, description=description
+            key=key,
+            command=command,
+            terminal=terminal,
+            description=description,
+            close_on_exit=close_on_exit,
         )
         if self._editing is None:
             self._commands.append(entry)

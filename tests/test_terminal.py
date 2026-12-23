@@ -295,3 +295,116 @@ def test_open_terminal_with_command_launches(tmp_path: Path) -> None:
     assert name == "kitty"
     cmd = mock_popen.call_args[0][0]
     assert cmd[-3:] == ["sh", "-c", "vibe pick up abc123; exec /bin/bash"]
+
+
+# ---------------------------------------------------------------------------
+# _build_command / open_terminal with close_on_exit=True
+# ---------------------------------------------------------------------------
+
+
+def test_build_command_close_on_exit_args_style(tmp_path: Path) -> None:
+    """close_on_exit omits '; exec $SHELL' for args-style terminals."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/kitty",
+            "kitty",
+            "flag",
+            "--directory",
+            tmp_path,
+            "vibe run",
+            close_on_exit=True,
+        )
+    assert cmd == [
+        "/usr/bin/kitty",
+        "--directory",
+        str(tmp_path),
+        "sh",
+        "-c",
+        "vibe run",
+    ]
+
+
+def test_build_command_close_on_exit_e_style(tmp_path: Path) -> None:
+    """close_on_exit omits '; exec $SHELL' for -e-style terminals."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/alacritty",
+            "alacritty",
+            "flag",
+            "--working-directory",
+            tmp_path,
+            "vibe run",
+            close_on_exit=True,
+        )
+    assert cmd == [
+        "/usr/bin/alacritty",
+        "--working-directory",
+        str(tmp_path),
+        "-e",
+        "sh",
+        "-c",
+        "vibe run",
+    ]
+
+
+def test_build_command_close_on_exit_shell_style(tmp_path: Path) -> None:
+    """close_on_exit omits '; exec $SHELL' for shell-style terminals."""
+    with patch.dict(os.environ, {"SHELL": "/bin/zsh"}):
+        cmd = _build_command(
+            "/usr/bin/xterm",
+            "xterm",
+            "shell",
+            "",
+            tmp_path,
+            "vibe run",
+            close_on_exit=True,
+        )
+    assert cmd[:4] == ["/usr/bin/xterm", "-e", "sh", "-c"]
+    assert cmd[4] == f"cd {shlex.quote(str(tmp_path))} && vibe run"
+    assert "exec" not in cmd[4]
+
+
+def test_build_command_close_on_exit_estring_style(tmp_path: Path) -> None:
+    """close_on_exit omits '; exec $SHELL' for estring-style terminals."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/xfce4-terminal",
+            "xfce4-terminal",
+            "flag",
+            "--working-directory",
+            tmp_path,
+            "vibe run",
+            close_on_exit=True,
+        )
+    assert cmd[3] == "-e"
+    assert cmd[4] == "sh -c " + shlex.quote("vibe run")
+
+
+def test_build_command_close_on_exit_ignored_without_command(tmp_path: Path) -> None:
+    """close_on_exit has no effect when no command is given."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/kitty",
+            "kitty",
+            "flag",
+            "--directory",
+            tmp_path,
+            None,
+            close_on_exit=True,
+        )
+    assert cmd == ["/usr/bin/kitty", "--directory", str(tmp_path)]
+
+
+def test_open_terminal_close_on_exit_launches(tmp_path: Path) -> None:
+    """open_terminal passes close_on_exit through to the terminal argv."""
+    with patch.dict(os.environ, {"TERMINAL": "kitty", "SHELL": "/bin/bash"}):
+        with patch("shutil.which", return_value="/usr/bin/kitty"):
+            with patch("subprocess.Popen") as mock_popen:
+                mock_popen.return_value = MagicMock()
+                name = open_terminal(
+                    tmp_path, command="vibe pick up abc123", close_on_exit=True
+                )
+    assert name == "kitty"
+    cmd = mock_popen.call_args[0][0]
+    assert cmd[-3:] == ["sh", "-c", "vibe pick up abc123"]
+    assert "exec" not in cmd[-1]
