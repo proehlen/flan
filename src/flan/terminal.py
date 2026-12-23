@@ -80,6 +80,7 @@ def _build_command(
     flag: str,
     directory: Path,
     command: str | None = None,
+    close_on_exit: bool = False,
 ) -> list[str]:
     """Build the command list for launching a terminal in a directory.
 
@@ -87,6 +88,8 @@ def _build_command(
     With a command, the terminal runs ``sh -c '<command>; exec $SHELL'``
     in the directory, so the user lands back in a shell when the command
     exits — the same end state as a plain open, plus the command run.
+    When ``close_on_exit`` is True, the ``; exec $SHELL`` suffix is
+    omitted so the terminal window closes as soon as the command finishes.
     """
     if command is None:
         if style == "flag":
@@ -99,7 +102,10 @@ def _build_command(
             return [executable, "-e", "sh", "-c", f"cd {directory} && exec {shell}"]
 
     shell = os.environ.get("SHELL", "/bin/sh")
-    script = f"{command}; exec {shell}"
+    if close_on_exit:
+        script = command
+    else:
+        script = f"{command}; exec {shell}"
     if style == "shell":
         return [
             executable,
@@ -162,14 +168,22 @@ def detect_terminal() -> str | None:
     return name
 
 
-def open_terminal(directory: Path, command: str | None = None) -> str:
+def open_terminal(
+    directory: Path,
+    command: str | None = None,
+    close_on_exit: bool = False,
+) -> str:
     """Open a terminal emulator in the given directory.
 
     Args:
         directory: The directory to open the terminal in.
         command: Optional shell command to run inside the terminal. After
             it exits, an interactive shell keeps the terminal open in the
-            same directory.
+            same directory (unless ``close_on_exit`` is True).
+        close_on_exit: When True and a ``command`` is given, the terminal
+            window closes as soon as the command finishes instead of
+            dropping to an interactive shell. Ignored when ``command``
+            is None.
 
     Returns:
         The name of the terminal emulator that was launched.
@@ -190,7 +204,7 @@ def open_terminal(directory: Path, command: str | None = None) -> str:
         )
 
     path, name, style, flag = result
-    cmd = _build_command(path, name, style, flag, directory, command)
+    cmd = _build_command(path, name, style, flag, directory, command, close_on_exit)
 
     try:
         subprocess.Popen(cmd, cwd=str(directory))

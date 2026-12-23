@@ -25,7 +25,7 @@ def test_get_commands_missing_key(isolated_flan_config: Path) -> None:
 
 
 def test_get_commands_parses_entries(isolated_flan_config: Path) -> None:
-    """Valid entries parse; terminal/description default when absent."""
+    """Valid entries parse; terminal/description/close_on_exit default when absent."""
     isolated_flan_config.write_text(
         json.dumps(
             {
@@ -37,6 +37,13 @@ def test_get_commands_parses_entries(isolated_flan_config: Path) -> None:
                         "command": "echo {path}",
                         "terminal": False,
                         "description": "Echo path",
+                    },
+                    {
+                        "key": "b",
+                        "command": "vibe {id}",
+                        "terminal": True,
+                        "close_on_exit": True,
+                        "description": "Vibe and close",
                     },
                 ],
             }
@@ -51,6 +58,13 @@ def test_get_commands_parses_entries(isolated_flan_config: Path) -> None:
             command="echo {path}",
             terminal=False,
             description="Echo path",
+        ),
+        Command(
+            key="b",
+            command="vibe {id}",
+            terminal=True,
+            description="Vibe and close",
+            close_on_exit=True,
         ),
     ]
 
@@ -70,6 +84,7 @@ def test_get_commands_skips_invalid_entries(isolated_flan_config: Path) -> None:
                     {"key": "v", "command": 42},
                     {"key": "v", "command": "ok", "terminal": "yes"},
                     {"key": "v", "command": "ok", "description": 42},
+                    {"key": "v", "command": "ok", "close_on_exit": "yes"},
                     {"key": " w ", "command": " spaced ", "terminal": False},
                 ]
             }
@@ -77,9 +92,11 @@ def test_get_commands_skips_invalid_entries(isolated_flan_config: Path) -> None:
         encoding="utf-8",
     )
     commands = get_commands()
-    # Only the last two entries are usable; non-bool terminal and
-    # non-str description fall back to defaults; values are stripped.
+    # Only the last three entries are usable; non-bool terminal,
+    # non-str description, and non-bool close_on_exit fall back to
+    # defaults; values are stripped.
     assert commands == [
+        Command(key="v", command="ok", terminal=True, description=""),
         Command(key="v", command="ok", terminal=True, description=""),
         Command(key="v", command="ok", terminal=True, description=""),
         Command(key="w", command="spaced", terminal=False, description=""),
@@ -104,6 +121,13 @@ def test_set_commands_round_trip(isolated_flan_config: Path) -> None:
     commands = [
         Command(key="v", command="vibe pick up {id}", terminal=True, description="Vibe"),
         Command(key="x", command="echo {path}", terminal=False),
+        Command(
+            key="b",
+            command="vibe {id}",
+            terminal=True,
+            description="Vibe and close",
+            close_on_exit=True,
+        ),
     ]
     set_commands(commands)
     assert get_commands() == commands
@@ -114,6 +138,14 @@ def test_set_commands_round_trip(isolated_flan_config: Path) -> None:
         "command": "vibe pick up {id}",
         "terminal": True,
         "description": "Vibe",
+        "close_on_exit": False,
+    }
+    assert saved["commands"][2] == {
+        "key": "b",
+        "command": "vibe {id}",
+        "terminal": True,
+        "description": "Vibe and close",
+        "close_on_exit": True,
     }
     # Other config keys are preserved.
     assert "status_command" in saved

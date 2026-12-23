@@ -329,25 +329,27 @@ Default suggestion: `./<slugified-label>`, created if missing.
   user-level config (`commands` list in `~/.config/flan/config.json` — same
   file, same user-level-only rule as `status_command`: arbitrary shell
   execution is never read from project files). Each entry has a `key` (any
-  Textual key name), a `command` template, a `terminal` flag, and an optional
-  `description`. Pressing the key expands `{id}`, `{short_id}`, `{path}` and
-  `{label}` (shell-quoted, single pass, so values are never re-expanded)
-  against the selected item — `{path}` being the nearest ancestor folder
-  with a filesystem path, the same resolution `o` uses — then either opens
-  the detected terminal in `{path}` and runs the command inside it
-  (`terminal: true`; via `sh -c '<command>; exec $SHELL'` the terminal lands
-  back on a shell in that folder when the command exits, with per-terminal
-  command syntax in `terminal.py`), or runs the command detached with
-  cwd=`{path}` (`terminal: false`). Custom keys are registered as priority
-  bindings and **override built-in bindings** (including tree navigation
-  keys); a startup notification names any shadowed built-ins, and a
-  `check_action` guard lets bound keys through to modal widgets while a
-  dialog is open, so dialog input is never swallowed. Entries are managed in
-  the Settings dialog on `S` (add/edit/delete with duplicate-key
-  validation) and listed in the help dialog (`?`). This keeps flan
-  tool-agnostic: the config maps keys to arbitrary commands, so any
-  integration (e.g. picking a task up in an external tool) lives entirely in
-  the user's config, not in flan's code.
+  Textual key name), a `command` template, a `terminal` flag, an optional
+  `description`, and an optional `close_on_exit` flag. Pressing the key
+  expands `{id}`, `{short_id}`, `{path}` and `{label}` (shell-quoted, single
+  pass, so values are never re-expanded) against the selected item —
+  `{path}` being the nearest ancestor folder with a filesystem path, the
+  same resolution `o` uses — then either opens the detected terminal in
+  `{path}` and runs the command inside it (`terminal: true`; via
+  `sh -c '<command>; exec $SHELL'` the terminal lands back on a shell in
+  that folder when the command exits, with per-terminal command syntax in
+  `terminal.py`; with `close_on_exit: true` the `; exec $SHELL` suffix is
+  omitted so the terminal window closes as soon as the command finishes),
+  or runs the command detached with cwd=`{path}` (`terminal: false`).
+  Custom keys are registered as priority bindings and **override built-in
+  bindings** (including tree navigation keys); a startup notification names
+  any shadowed built-ins, and a `check_action` guard lets bound keys through
+  to modal widgets while a dialog is open, so dialog input is never
+  swallowed. Entries are managed in the Settings dialog on `S`
+  (add/edit/delete with duplicate-key validation) and listed in the help
+  dialog (`?`). This keeps flan tool-agnostic: the config maps keys to
+  arbitrary commands, so any integration (e.g. picking a task up in an
+  external tool) lives entirely in the user's config, not in flan's code.
 - **Folder status lines:** every folder with a filesystem path (root, real
   📁, reference 📄) runs a user-configured shell command in its directory
   and shows the first output line (dim) after its tree label; the full

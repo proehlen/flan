@@ -73,16 +73,19 @@ class Command:
     is a shell command template in which ``{id}``, ``{short_id}``, ``{path}``
     and ``{label}`` expand (shell-quoted) against the selected item at
     keypress time — see ``expand_command``. ``terminal`` selects whether
-    the command runs inside a newly opened terminal in ``{path}`` (True,
-    the terminal stays open on a shell afterwards) or directly as a
-    detached process with cwd=``{path}`` (False). ``description`` is shown
-    in the help dialog.
+    the command runs inside a newly opened terminal in ``{path}`` (True)
+    or directly as a detached process with cwd=``{path}`` (False).
+    ``close_on_exit`` (only meaningful when ``terminal`` is True) selects
+    whether the terminal window closes as soon as the command finishes
+    (True) or stays open on an interactive shell afterwards (False, the
+    default). ``description`` is shown in the help dialog.
     """
 
     key: str
     command: str
     terminal: bool = True
     description: str = ""
+    close_on_exit: bool = False
 
 
 COMMANDS_KEY = "commands"
@@ -109,12 +112,16 @@ def get_commands() -> list[Command]:
         description = entry.get("description", "")
         if not isinstance(description, str):
             description = ""
+        close_on_exit = entry.get("close_on_exit", False)
+        if not isinstance(close_on_exit, bool):
+            close_on_exit = False
         commands.append(
             Command(
                 key=key.strip(),
                 command=command.strip(),
                 terminal=terminal,
                 description=description.strip(),
+                close_on_exit=close_on_exit,
             )
         )
     return commands
@@ -130,6 +137,7 @@ def set_commands(commands: list[Command]) -> None:
                 "command": command.command,
                 "terminal": command.terminal,
                 "description": command.description,
+                "close_on_exit": command.close_on_exit,
             }
             for command in commands
         ]
