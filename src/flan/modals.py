@@ -1187,18 +1187,22 @@ class HelpModal(ModalScreen[None]):
     Enter, Escape, or ? closes. Lists the user's custom command
     keybindings (from the user config) in their own section when any
     are configured.
+
+    The whole dialog is the scroll container (rather than a fixed-height
+    scroll area nested in a height-capped box) so no content is ever
+    clipped: at any terminal size everything is reachable by scrolling,
+    and the dialog shrinks to fit when the content is short.
     """
 
     CSS = DIALOG_CSS + """
 HelpModal { align: center middle; }
-#body {
-    height: auto;
-    max-height: 40;
-    margin-bottom: 1;
-}
 .help-section {
     text-style: bold;
     color: $accent;
+    margin-top: 1;
+}
+#hint {
+    color: $text-muted;
     margin-top: 1;
 }
 """
@@ -1214,30 +1218,29 @@ HelpModal { align: center middle; }
         self._commands = commands or []
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
+        with VerticalScroll(id="dialog"):
             yield Label("Flan Keybindings", id="title")
-            with VerticalScroll(id="body"):
-                for section_title, entries in HELP_SECTIONS:
-                    yield Label(section_title, classes="help-section")
-                    for key, description in entries:
-                        yield Static(
-                            f"  [bold $primary]{key}[/bold $primary]  {description}",
-                            markup=True,
-                        )
-                if self._commands:
-                    yield Label("Custom commands (user config)", classes="help-section")
-                    for command in self._commands:
-                        # User-sourced strings are escaped: they must render
-                        # literally, never as markup.
-                        key = markup_escape(command.key)
-                        description = markup_escape(
-                            command.description or command.command
-                        )
-                        yield Static(
-                            f"  [bold $primary]{key}[/bold $primary]  {description}",
-                            markup=True,
-                        )
-            yield Label("Press Enter, Escape, or ? to close")
+            for section_title, entries in HELP_SECTIONS:
+                yield Label(section_title, classes="help-section")
+                for key, description in entries:
+                    yield Static(
+                        f"  [bold $primary]{key}[/bold $primary]  {description}",
+                        markup=True,
+                    )
+            if self._commands:
+                yield Label("Custom commands (user config)", classes="help-section")
+                for command in self._commands:
+                    # User-sourced strings are escaped: they must render
+                    # literally, never as markup.
+                    key = markup_escape(command.key)
+                    description = markup_escape(
+                        command.description or command.command
+                    )
+                    yield Static(
+                        f"  [bold $primary]{key}[/bold $primary]  {description}",
+                        markup=True,
+                    )
+            yield Label("Press Enter, Escape, or ? to close", id="hint")
 
     def action_close(self) -> None:
         self.dismiss(None)

@@ -285,6 +285,48 @@ async def test_help_lists_custom_commands(
         assert any("Custom commands" in content for content in statics)
 
 
+async def test_help_dialog_nothing_clipped(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Regression: the whole dialog scrolls, so no content is ever clipped.
+
+    Previously a fixed-height scroll area nested in a height-capped dialog
+    clipped the bottom hint line at every terminal size and hid the last
+    help section (General, with the S binding) below the fold.
+    """
+    from textual.containers import VerticalScroll
+    from textual.widgets import Label
+
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("question_mark")
+        await pilot.pause()
+        dialog = app.screen.query_one("#dialog", VerticalScroll)
+        assert app.screen.focused is dialog  # keyboard scrolling works
+
+        def fully_inside(widget) -> bool:
+            w, d = widget.region, dialog.region
+            return w.y >= d.y and w.y + w.height <= d.y + d.height
+
+        # At the top, the title is fully visible.
+        assert fully_inside(app.screen.query_one("#title", Label))
+
+        # Scroll to the bottom: the hint line and the General section
+        # (with the S binding) are fully visible.
+        await pilot.press("end")
+        await pilot.pause()
+        assert dialog.scroll_y > 0  # content genuinely overflows at 40 rows
+        assert fully_inside(app.screen.query_one("#hint", Label))
+        assert any(
+            "Settings (status" in str(s.content) and fully_inside(s)
+            for s in app.screen.query(Static)
+        )
+
+
 async def test_custom_letter_key_types_into_modal_input(
     tmp_path: Path, isolated_flan_config: Path
 ) -> None:
