@@ -154,6 +154,7 @@ TaskFormModal { align: center middle; }
 }
 #dates-row > Vertical {
     width: 1fr;
+    height: auto;
 }
 #dates-row Input {
     width: 100%;
