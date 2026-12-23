@@ -38,6 +38,10 @@ tasks are shown per folder; a "show more" node appears when more are hidden.
 Press Enter on that node to expand all completed tasks in that folder, or
 use H to cycle visibility globally.
 
+Folder labels show the number of non-completed (new + implemented) tasks
+in their whole subtree as "Label (N)", aggregated up every level and across
+reference boundaries; folders with no open tasks show no count.
+
 Session state (expanded folders, cursor position, completed-task visibility)
 is persisted across sessions in the XDG state directory, keyed by flan file
 path. Saved on tree expansion/collapse, cursor movement, and quit; restored
