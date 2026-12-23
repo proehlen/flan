@@ -9,7 +9,7 @@ files are detected and raised as ValidationError.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from flan.model import (
@@ -36,6 +36,7 @@ CONFLICT_MARKER = "⚠ conflict"  # inline content + child file present
 MISSING_MARKER = "⚠ missing"  # reference whose child file is missing
 IMPLEMENTED_MARKER = "⚒"  # task implemented; short commit hash follows
 COMPLETE_MARKER = "✓"  # task complete (human-confirmed)
+DEFERRED_MARKER = "⏳"  # task deferred (begin date in the future)
 SHOW_MORE_MARKER = "…"  # additional completed tasks hidden behind a toggle
 
 
@@ -88,16 +89,20 @@ def build_view(
     the reference node's label comes from the child file's root, falling
     back to the path when the child is missing.
 
-    Within each folder, implemented tasks sort first, then new tasks
-    (both preserving file order), then completed
-    tasks last. Completed tasks are ordered by ``status_changed_at``
-    descending (most recently completed first). Tasks without a timestamp
-    sort to the bottom. By default only the
+    Within each folder, implemented tasks sort first, then new tasks,
+    then deferred tasks (new tasks whose begin date is after today),
+    then completed tasks last — all preserving file order within their
+    group except completed tasks, which are ordered by
+    ``status_changed_at`` descending (most recently completed first).
+    Tasks without a timestamp sort to the bottom. By default only the
     first ``COMPLETED_TASK_LIMIT`` completed tasks are shown per folder,
     with a "show more" pseudo-node for the remainder. Set
     ``show_all_completed`` to show all completed tasks everywhere,
     ``hide_completed`` to hide them entirely, or pass ``expanded_completed``
     (a set of node IDs) to show all completed tasks only under those folders.
+
+    Deferred tasks do not contribute to ``open_count`` — they are treated
+    as not ready to start.
 
     Raises:
         ValidationError: if a reference cycle across files is detected,
@@ -187,17 +192,24 @@ def _add_children(
     """Append child folders (then tasks) of ``node`` to ``view``.
 
     Tasks are sorted with implemented tasks first (preserving file order),
-    then new tasks (also preserving file order),
-    then completed tasks last. Completed tasks are sorted by
-    ``status_changed_at`` descending (most recently completed first);
-    tasks without a timestamp sort to the bottom. Completed tasks are limited to ``COMPLETED_TASK_LIMIT`` per
-    folder unless ``show_all_completed`` is True or the folder's ID is in
-    ``expanded_completed``. When ``hide_completed`` is True, completed
-    tasks are omitted entirely. A "show more" pseudo-node is appended
-    when completed tasks are truncated.
+    then new tasks (also preserving file order), then deferred tasks
+    (new tasks whose begin date is in the future), then completed tasks
+    last. Completed tasks are sorted by ``status_changed_at`` descending
+    (most recently completed first); tasks without a timestamp sort to
+    the bottom. Completed tasks are limited to ``COMPLETED_TASK_LIMIT``
+    per folder unless ``show_all_completed`` is True or the folder's ID
+    is in ``expanded_completed``. When ``hide_completed`` is True,
+    completed tasks are omitted entirely. A "show more" pseudo-node is
+    appended when completed tasks are truncated.
+
+    Deferred tasks (begin date after today) are treated as not ready:
+    they sort below new tasks, above completed tasks, and do not
+    contribute to ``open_count``.
     """
     if expanded_completed is None:
         expanded_completed = set()
+
+    today = date.today()
 
     for child in flan_file.children_of(node.id):
         child_view = _build_node(
@@ -213,7 +225,16 @@ def _add_children(
 
     tasks = flan_file.tasks_in(node.id)
     implemented_tasks = [t for t in tasks if t.status == TaskStatus.IMPLEMENTED]
-    new_tasks = [t for t in tasks if t.status == TaskStatus.NEW]
+    new_tasks = [
+        t
+        for t in tasks
+        if t.status == TaskStatus.NEW and not t.is_deferred(today)
+    ]
+    deferred_tasks = [
+        t
+        for t in tasks
+        if t.status == TaskStatus.NEW and t.is_deferred(today)
+    ]
     completed_tasks = [t for t in tasks if t.status == TaskStatus.COMPLETE]
 
     # Sort completed tasks by status_changed_at descending (most recent first).
@@ -225,13 +246,19 @@ def _add_children(
 
     # Implemented tasks first (preserving file order).
     for task in implemented_tasks:
-        task_view = _build_task(task, flan_file)
+        task_view = _build_task(task, flan_file, today)
         task_view.parent = view
         view.children.append(task_view)
 
-    # Then new tasks (preserving file order).
+    # Then new (non-deferred) tasks (preserving file order).
     for task in new_tasks:
-        task_view = _build_task(task, flan_file)
+        task_view = _build_task(task, flan_file, today)
+        task_view.parent = view
+        view.children.append(task_view)
+
+    # Then deferred tasks (preserving file order).
+    for task in deferred_tasks:
+        task_view = _build_task(task, flan_file, today)
         task_view.parent = view
         view.children.append(task_view)
 
@@ -250,7 +277,7 @@ def _add_children(
         hidden = completed_tasks[COMPLETED_TASK_LIMIT:] if len(completed_tasks) > COMPLETED_TASK_LIMIT else []
 
     for task in visible_completed:
-        task_view = _build_task(task, flan_file)
+        task_view = _build_task(task, flan_file, today)
         task_view.parent = view
         view.children.append(task_view)
 
@@ -267,15 +294,23 @@ def _add_children(
         view.children.append(show_more)
 
 
-def _build_task(task: Task, flan_file: FlanFile) -> ViewNode:
-    """Build the ViewNode for a task."""
+def _build_task(task: Task, flan_file: FlanFile, today: date) -> ViewNode:
+    """Build the ViewNode for a task.
+
+    Deferred tasks (begin date in the future) and completed tasks
+    contribute 0 to ``open_count``; all other tasks contribute 1.
+    """
+    is_open = (
+        task.status != TaskStatus.COMPLETE
+        and not task.is_deferred(today)
+    )
     return ViewNode(
         id=task.id,
         label=task.label,
         is_task=True,
         flan_file=flan_file,
         task=task,
-        open_count=0 if task.status == TaskStatus.COMPLETE else 1,
+        open_count=1 if is_open else 0,
     )
 
 

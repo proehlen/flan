@@ -86,12 +86,26 @@ class Task:
     node: str  # parent node ID
     label: str
     description: str | None = None
+    begin_date: date | None = None
     target_date: date | None = None
     depends_on: list[str] = field(default_factory=list)
     status: TaskStatus = TaskStatus.NEW
     commit: str | None = None  # reference commit hash, set when implemented
     status_changed_at: datetime | None = None  # UTC timestamp of last status change
     assignee: str | None = None  # free-text assignee (agent id); None = unassigned
+
+    def is_deferred(self, today: date | None = None) -> bool:
+        """Whether this task is deferred (begin date is in the future).
+
+        Deferred is a calculated state, not a stored status: a task whose
+        ``begin_date`` is after ``today`` is treated as not yet ready to
+        start. Defaults to the real current date when ``today`` is None.
+        """
+        if self.begin_date is None:
+            return False
+        if today is None:
+            today = date.today()
+        return self.begin_date > today
 
 
 @dataclass
@@ -324,6 +338,8 @@ def _serialize_task(task: Task) -> dict[str, Any]:
     }
     if task.description is not None:
         d["description"] = task.description
+    if task.begin_date is not None:
+        d["begin_date"] = task.begin_date.isoformat()
     if task.target_date is not None:
         d["target_date"] = task.target_date.isoformat()
     if task.depends_on:
@@ -358,6 +374,13 @@ def _parse_node(d: dict[str, Any]) -> Node:
 
 def _parse_task(d: dict[str, Any]) -> Task:
     """Parse a dict into a Task."""
+    begin_date = None
+    if "begin_date" in d:
+        raw = d["begin_date"]
+        if isinstance(raw, str):
+            begin_date = date.fromisoformat(raw)
+        elif isinstance(raw, date):
+            begin_date = raw
     target_date = None
     if "target_date" in d:
         raw = d["target_date"]
@@ -377,6 +400,7 @@ def _parse_task(d: dict[str, Any]) -> Task:
         node=d["node"],
         label=d["label"],
         description=d.get("description"),
+        begin_date=begin_date,
         target_date=target_date,
         depends_on=list(d.get("depends_on", [])),
         status=TaskStatus(d["status"]) if "status" in d else TaskStatus.NEW,

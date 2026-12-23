@@ -38,15 +38,18 @@ go through boundary validation (dependency edges) and path recomputation
 (real/reference nodes must stay within the target file's governed region).
 
 Within each folder, implemented tasks appear first, then new tasks, then
+deferred tasks (new tasks whose begin date is in the future), then
 completed tasks last. Completed tasks are ordered by status change time
 (most recently completed first). By default only the first 5 completed
 tasks are shown per folder; a "show more" node appears when more are hidden.
 Press Enter on that node to expand all completed tasks in that folder, or
 use H to cycle visibility globally.
 
-Folder labels show the number of non-completed (new + implemented) tasks
-in their whole subtree as "Label (N)", aggregated up every level and across
-reference boundaries; folders with no open tasks show no count.
+Folder labels show the number of non-completed, non-deferred (new +
+implemented) tasks in their whole subtree as "Label (N)", aggregated up
+every level and across reference boundaries; folders with no open tasks
+show no count. Deferred tasks are excluded from the count and from focus
+mode (z) — they are treated as not yet ready to start.
 
 Session state (expanded folders, cursor position, completed-task visibility)
 is persisted across sessions in the XDG state directory, keyed by flan file
@@ -182,6 +185,7 @@ from flan.view import (
     BOUNDARY_MARKER,
     COMPLETE_MARKER,
     CONFLICT_MARKER,
+    DEFERRED_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
     REAL_MARKER,
@@ -226,6 +230,7 @@ def _task_state(task: Task) -> tuple:
     return (
         task.label,
         task.description,
+        task.begin_date,
         task.target_date,
         task.status,
         task.commit,
@@ -726,13 +731,15 @@ class FlanApp(App):
         task = view.task if view.is_task else None
         if task is not None and task.status == TaskStatus.COMPLETE:
             label_style = "dim strike"
+        elif task is not None and task.is_deferred():
+            label_style = "dim"
         if task is not None and task.assignee is not None:
             parts.append((f"[{task.assignee}] ", "dim cyan"))
         parts.append((view.label, label_style))
         if not view.is_task and view.open_count:
-            # Folder label carries the count of non-completed tasks in its
-            # whole subtree (aggregated up from descendants, across reference
-            # boundaries). Zero counts are omitted entirely.
+            # Folder label carries the count of non-completed, non-deferred
+            # tasks in its whole subtree (aggregated up from descendants,
+            # across reference boundaries). Zero counts are omitted entirely.
             parts.append((f" ({view.open_count})", "dim"))
         if task is not None:
             if task.status == TaskStatus.IMPLEMENTED:
@@ -740,6 +747,9 @@ class FlanApp(App):
                 parts.append((f" {IMPLEMENTED_MARKER}{commit}", "green"))
             elif task.status == TaskStatus.COMPLETE:
                 parts.append((f" {COMPLETE_MARKER}", "green"))
+            elif task.is_deferred():
+                begin = task.begin_date.isoformat() if task.begin_date else ""
+                parts.append((f" {DEFERRED_MARKER} {begin}", "yellow"))
         if view.state == NodeState.CONFLICT:
             parts.append((f" {CONFLICT_MARKER}", "yellow"))
         elif view.state == NodeState.MISSING:
@@ -771,11 +781,14 @@ class FlanApp(App):
             detail.update(self._node_detail(view))
 
     def _task_detail(self, view: ViewNode) -> Text:
-        """Detail panel for a task: description, target date, deps, short ID."""
+        """Detail panel for a task: description, dates, deps, short ID."""
         task = view.task
         assert task is not None
         text = Text.assemble((task.label, "bold"), f"\nID: {view.short_id}")
-        text.append(f"\nStatus: {task.status.value}")
+        status_line = f"\nStatus: {task.status.value}"
+        if task.is_deferred():
+            status_line += " (deferred)"
+        text.append(status_line)
         if task.assignee is not None:
             agent = view.flan_file.agents.get(task.assignee)
             if agent is not None:
@@ -788,6 +801,8 @@ class FlanApp(App):
             text.append(f"\nCommit: {task.commit}")
         if task.description:
             text.append(f"\n\n{task.description}")
+        if task.begin_date is not None:
+            text.append(f"\n\nBegin: {task.begin_date.isoformat()}")
         if task.target_date is not None:
             text.append(f"\n\nTarget: {task.target_date.isoformat()}")
         if task.depends_on:
@@ -1330,6 +1345,7 @@ class FlanApp(App):
                     node_id,
                     result.label,
                     description=result.description,
+                    begin_date=result.begin_date,
                     target_date=result.target_date,
                     assignee=result.assignee,
                 )
@@ -1342,6 +1358,7 @@ class FlanApp(App):
                     task_id,
                     label=result.label,
                     description=result.description,
+                    begin_date=result.begin_date,
                     target_date=result.target_date,
                     assignee=result.assignee,
                 )
@@ -1460,6 +1477,9 @@ class FlanApp(App):
                     f"Edit task '{task.label}' ({task.id[:8]})",
                     label=task.label,
                     description=task.description or "",
+                    begin_date=(
+                        task.begin_date.isoformat() if task.begin_date else ""
+                    ),
                     target_date=(
                         task.target_date.isoformat() if task.target_date else ""
                     ),
@@ -2502,14 +2522,16 @@ class FlanApp(App):
 
         One keypress:
         1. Hides all completed tasks (same as H cycling to "hidden").
-        2. Collapses every folder with zero non-completed tasks in its
-           subtree (its ``open_count`` is 0).
+        2. Collapses every folder with zero non-completed, non-deferred
+           tasks in its subtree (its ``open_count`` is 0).
         3. Expands all other folders to reveal new and implemented tasks.
 
         The root folder always stays expanded. ``open_count`` is independent
-        of completed-task visibility (completed tasks contribute 0 either
-        way), so the current view tree is sufficient to compute the target
-        expansion state before reloading.
+        of completed-task visibility (completed and deferred tasks contribute
+        0 either way), so the current view tree is sufficient to compute the
+        target expansion state before reloading. Deferred tasks (begin date
+        in the future) are treated as not ready to start and do not cause a
+        folder to be expanded.
         """
         if isinstance(self.screen, ModalScreen):
             return

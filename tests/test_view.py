@@ -686,3 +686,96 @@ def test_open_count_independent_of_completed_visibility(tmp_path: Path) -> None:
     assert build_view(flan_file).open_count == 2
     assert build_view(flan_file, hide_completed=True).open_count == 2
     assert build_view(flan_file, show_all_completed=True).open_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Deferred tasks (begin date in the future)
+# ---------------------------------------------------------------------------
+
+
+def test_deferred_tasks_sort_between_new_and_completed(tmp_path: Path) -> None:
+    """Order: implemented, new, deferred, completed."""
+    root = _root("parent")
+    future = date(2999, 1, 1)
+    past = date(2020, 1, 1)
+    tasks = [
+        _task("Completed", root.id, status=TaskStatus.COMPLETE),
+        _task("Deferred", root.id, status=TaskStatus.NEW, begin_date=future),
+        _task("New", root.id, status=TaskStatus.NEW),
+        _task("Implemented", root.id, status=TaskStatus.IMPLEMENTED),
+        _task("New with past begin", root.id, status=TaskStatus.NEW, begin_date=past),
+        _task("Deferred 2", root.id, status=TaskStatus.NEW, begin_date=future),
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    labels = [c.label for c in view.children]
+    assert labels == [
+        "Implemented",
+        "New",
+        "New with past begin",
+        "Deferred",
+        "Deferred 2",
+        "Completed",
+    ]
+
+
+def test_deferred_tasks_do_not_count_toward_open_count(tmp_path: Path) -> None:
+    """Deferred tasks contribute 0 to open_count, like completed tasks."""
+    root = _root("parent")
+    future = date(2999, 1, 1)
+    tasks = [
+        _task("New", root.id, status=TaskStatus.NEW),
+        _task("Implemented", root.id, status=TaskStatus.IMPLEMENTED),
+        _task("Deferred", root.id, status=TaskStatus.NEW, begin_date=future),
+        _task("Completed", root.id, status=TaskStatus.COMPLETE),
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 2  # only New + Implemented
+    counts = {c.label: c.open_count for c in view.children}
+    assert counts == {
+        "Implemented": 1,
+        "New": 1,
+        "Deferred": 0,
+        "Completed": 0,
+    }
+
+
+def test_deferred_tasks_in_folder_do_not_expand_parent_count(tmp_path: Path) -> None:
+    """A folder containing only deferred tasks has open_count 0."""
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    future = date(2999, 1, 1)
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, folder],
+        [
+            _task("Deferred 1", folder.id, begin_date=future),
+            _task("Deferred 2", folder.id, begin_date=future),
+        ],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 0
+    assert view.children[0].open_count == 0
+
+
+def test_begin_date_today_is_not_deferred(tmp_path: Path) -> None:
+    """A begin date of today means the task is ready (not deferred)."""
+    root = _root("parent")
+    today = date.today()
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root],
+        [_task("Starting today", root.id, begin_date=today)],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 1
+    assert view.children[0].open_count == 1

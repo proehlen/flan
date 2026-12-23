@@ -392,6 +392,7 @@ def add_task(
     node_id: str,
     label: str,
     description: str | None = None,
+    begin_date: date | None = None,
     target_date: date | None = None,
     depends_on: list[str] | None = None,
     assignee: str | None = None,
@@ -405,6 +406,7 @@ def add_task(
         node=node_id,
         label=label,
         description=description,
+        begin_date=begin_date,
         target_date=target_date,
         depends_on=depends_on or [],
         assignee=assignee,
@@ -449,13 +451,14 @@ def update_task(
     label: str,
     description: str | None,
     target_date: date | None,
+    begin_date: date | None = None,
     assignee: str | None = None,
 ) -> Task:
-    """Full-update a task's label, description, target date, and assignee.
+    """Full-update a task's label, description, dates, and assignee.
 
     Unlike ``edit_task`` (partial update), every field is replaced; pass
-    None for description/target_date/assignee to clear them. Returns the
-    updated task.
+    None for description/begin_date/target_date/assignee to clear them.
+    Returns the updated task.
     """
     if task_id not in flan_file.tasks:
         raise OperationError(f"Task {task_id} not found")
@@ -465,6 +468,7 @@ def update_task(
     task = flan_file.tasks[task_id]
     task.label = label
     task.description = description
+    task.begin_date = begin_date
     task.target_date = target_date
     task.assignee = assignee
     _validate_after(flan_file)
@@ -883,6 +887,7 @@ def split(
             node=task.node,
             label=task.label,
             description=task.description,
+            begin_date=task.begin_date,
             target_date=task.target_date,
             depends_on=list(task.depends_on),
             status=task.status,
@@ -1032,6 +1037,7 @@ def merge_back(
             node=task.node if task.node != child_root_id else node_id,
             label=task.label,
             description=task.description,
+            begin_date=task.begin_date,
             target_date=task.target_date,
             depends_on=list(task.depends_on),
             status=task.status,
