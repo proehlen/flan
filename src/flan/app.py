@@ -72,7 +72,9 @@ Tree navigation (vim-style, also arrow keys):
 Mouse behavior:
 - Single-click on a label: select only (no expand/collapse)
 - Double-click on a label: toggle expand/collapse
-- Single-click on the ▶/▼ icon: toggle expand/collapse
+- Single-click on the ▶/▼ icon: toggle expand/collapse (clicks within the
+  icon's expected cell range always toggle, tolerating terminal cell-width
+  mismatches that could otherwise shift clicks onto the folder icon)
 - Single-click on a real-folder icon (📁/📄): open a terminal in the nearest
   real folder's directory (walks up the tree from the clicked node)
 
@@ -312,6 +314,7 @@ class FlanTree(Tree[ViewNode]):
         every class in the MRO, and the base handler would toggle a second
         time on icon clicks (canceling out our toggle).
         """
+        event.prevent_default()
         async with self.lock:
             meta = event.style.meta
             if "line" not in meta:
@@ -326,8 +329,16 @@ class FlanTree(Tree[ViewNode]):
                 self._toggle_node(node)
             elif meta.get("flan_folder_icon", False):
                 # Click on a real-folder icon (📁/📄) — open a terminal.
-                self.cursor_line = cursor_line
-                self.app.action_open_terminal()
+                # However, terminal cell-width mismatches (e.g. ▶ rendered
+                # as a wide emoji) can shift the visual toggle icon over
+                # the folder icon's cells in Rich's model. When the click
+                # x falls within the toggle icon's expected range, treat
+                # it as a toggle click instead of opening a terminal.
+                if self._click_within_toggle_icon(node, event.x):
+                    self._toggle_node(node)
+                else:
+                    self.cursor_line = cursor_line
+                    self.app.action_open_terminal()
             elif event.chain >= 2:
                 # Double-click on the label — toggle expansion.
                 self.cursor_line = cursor_line
@@ -337,7 +348,30 @@ class FlanTree(Tree[ViewNode]):
                 self.cursor_line = cursor_line
                 await self.run_action("select_cursor")
 
-        event.prevent_default()
+    def _click_within_toggle_icon(self, node: TreeNode[ViewNode], x: int) -> bool:
+        """Check whether a click at widget-x ``x`` falls on the toggle icon.
+
+        The ▶/▼ toggle icon sits immediately after the indentation guides.
+        For a node at depth ``d`` (root = 0), the guides occupy
+        ``d * guide_depth`` cells and the toggle icon occupies the next
+        2 cells ("▶ " / "▼ "). We extend the range by one extra cell on
+        the right to tolerate terminals that render ▶/▼ as wide (2-cell)
+        characters, which would otherwise shift clicks onto the adjacent
+        folder icon's cells.
+
+        Returns True only for expandable nodes (leaf nodes have no toggle
+        icon).
+        """
+        if not node.allow_expand:
+            return False
+        depth = 0
+        current = node.parent
+        while current is not None:
+            depth += 1
+            current = current.parent
+        toggle_start = depth * self.guide_depth
+        toggle_end = toggle_start + 3  # 2 cells + 1 cell tolerance
+        return toggle_start <= x < toggle_end
 
     def action_collapse_or_parent(self) -> None:
         """Collapse the current node, or move to parent if already collapsed."""

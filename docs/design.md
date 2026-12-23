@@ -310,7 +310,10 @@ Default suggestion: `./<slugified-label>`, created if missing.
   it does not expand/collapse. Double-clicking a label toggles expansion.
   Single-clicking the ▶/▼ toggle icon toggles immediately. This avoids the
   friction of folders expanding/collapsing when the user only meant to select
-  them for another operation (edit, cut, paste, etc.).
+  them for another operation (edit, cut, paste, etc.). Clicks within the
+  toggle icon's expected cell range are always treated as toggle clicks, even
+  when terminal cell-width mismatches (e.g. ▶ rendered as a wide character)
+  would otherwise shift them onto the adjacent folder icon's cells.
 - **Open folder in terminal:** pressing `o` on a real folder (inline 📁 or
   reference 📄) or the root node opens the user's default terminal emulator
   in that folder's filesystem directory. Single-clicking directly on the
