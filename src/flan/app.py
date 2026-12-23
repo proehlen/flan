@@ -21,6 +21,11 @@ Key bindings (press ? in the TUI for a full help dialog):
 - y: copy the selected item's full ID to the clipboard
 - o: open a terminal in the nearest real folder's directory (walks up the tree)
 - R: refresh folder status lines   S: settings (folder status command)
+- Custom command keys: user-defined keybindings from the user-level config
+  (~/.config/flan/config.json, "commands" list — see config.py). Each runs a
+  shell command template with {id}/{short_id}/{path}/{label} placeholders
+  against the selected item, either inside a new terminal in {path} or
+  detached. Custom keys override built-in bindings; ? lists them.
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - i: create a first flan file (only offered when no file is found)
@@ -90,6 +95,7 @@ via the status dropdown in the task edit form (``e``).
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 import time
@@ -102,10 +108,12 @@ from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
+from textual.dom import NoScreen
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static, Tree
 from textual.widgets._tree import TreeNode
 
+from flan.config import Command, expand_command, get_commands, set_commands
 from flan.discovery import DiscoveryError, discover, match_node
 from flan.folderstatus import (
     FolderStatus,
@@ -135,6 +143,7 @@ from flan.modals import (
     HelpModal,
     MessageModal,
     SettingsModal,
+    SettingsResult,
     TaskFormModal,
     TaskFormResult,
     TextPromptModal,
@@ -190,6 +199,11 @@ NARROW_LAYOUT_MAX_WIDTH = 80
 
 # Marker shown next to an item that has been cut (pending paste).
 CUT_MARKER = "✂"
+
+# Action name prefix for user-defined command keybindings. Custom bindings
+# are registered as "run_custom_command(<index>)"; the prefix identifies
+# them when re-registering (old custom bindings are removed by it).
+CUSTOM_ACTION_PREFIX = "run_custom_command("
 
 
 @dataclass
@@ -478,6 +492,8 @@ class FlanApp(App):
         # Timestamp of the last pass that spawned workers; the automatic
         # window-refocus hook debounces against it (manual R never does).
         self._last_status_schedule: float = 0.0
+        # User-defined command keybindings (user-level config; see config.py).
+        self._custom_commands: list[Command] = []
 
     def compose(self) -> ComposeResult:
         with MainContainer(id="main"):
@@ -490,6 +506,7 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
+        self._register_custom_commands()
         self._bootstrap()
         self.set_interval(POLL_INTERVAL, self._poll_external_changes)
 
@@ -659,7 +676,7 @@ class FlanApp(App):
         """Show the keybinding help dialog (key: ?)."""
         if isinstance(self.screen, ModalScreen):
             return
-        self.push_screen(HelpModal())
+        self.push_screen(HelpModal(self._custom_commands))
 
     # ------------------------------------------------------------------
     # Tree rendering (unchanged from M3)
@@ -995,11 +1012,13 @@ class FlanApp(App):
             return
         current = self._status_command or ""
 
-        def on_settings_result(command: str | None) -> None:
-            if command is None:
+        def on_settings_result(result: SettingsResult | None) -> None:
+            if result is None:
                 return
-            set_status_command(command)
+            set_status_command(result.status_command)
+            set_commands(result.commands)
             self._status_command = get_status_command()
+            self._register_custom_commands()
             # Results still in flight came from the previous command.
             self._status_generation += 1
             self._status_pending.clear()
@@ -1013,7 +1032,9 @@ class FlanApp(App):
                 self._show_detail(selected)
             self.notify("Settings saved", timeout=2)
 
-        self.push_screen(SettingsModal(current), on_settings_result)
+        self.push_screen(
+            SettingsModal(current, get_commands()), on_settings_result
+        )
 
     # ------------------------------------------------------------------
     # External change detection
@@ -2121,6 +2142,137 @@ class FlanApp(App):
             self.notify(str(e), severity="error", timeout=10)
         except OSError as e:
             self.notify(f"Failed to open terminal: {e}", severity="error")
+
+    # ------------------------------------------------------------------
+    # Custom command keybindings (user config)
+    # ------------------------------------------------------------------
+
+    def _builtin_keys(self) -> set[str]:
+        """All keys bound by built-in bindings (app and tree, inherited)."""
+        keys: set[str] = set()
+        for cls in (type(self), FlanTree):
+            for klass in cls.__mro__:
+                for entry in getattr(klass, "BINDINGS", None) or []:
+                    key = entry.key if isinstance(entry, Binding) else entry[0]
+                    keys.update(part.strip() for part in key.split(","))
+        return keys
+
+    def _register_custom_commands(self) -> None:
+        """(Re)load user command keybindings from the config and bind them.
+
+        Custom bindings are registered as *priority* bindings so they
+        override built-in keys (the "custom wins" rule) — including keys
+        the focused tree widget would otherwise consume. ``check_action``
+        below lets the key through to modal inputs while a modal is open.
+        """
+        # Drop previously registered custom bindings (keep built-ins).
+        for key, bindings in list(self._bindings.key_to_bindings.items()):
+            remaining = [
+                b for b in bindings if not b.action.startswith(CUSTOM_ACTION_PREFIX)
+            ]
+            if remaining:
+                self._bindings.key_to_bindings[key] = remaining
+            else:
+                del self._bindings.key_to_bindings[key]
+
+        self._custom_commands = get_commands()
+        for index, command in enumerate(self._custom_commands):
+            # App.bind() exposes no priority parameter; go through the
+            # bindings map directly (the same object App.bind() wraps).
+            self._bindings.bind(
+                command.key,
+                f"{CUSTOM_ACTION_PREFIX}{index})",
+                command.description,
+                show=False,
+                priority=True,
+            )
+
+        shadowed = sorted(
+            {c.key for c in self._custom_commands} & self._builtin_keys()
+        )
+        if shadowed:
+            self.notify(
+                "Custom command keys override built-in bindings: "
+                + ", ".join(shadowed),
+                severity="warning",
+                timeout=8,
+            )
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Let custom command keys through to modal inputs while a modal is open.
+
+        Custom commands are priority bindings (they must override built-in
+        keys), but a priority binding would otherwise swallow keystrokes
+        meant for modal widgets — e.g. typing a bound letter in the
+        settings form, or a bound ctrl-key anywhere in a dialog. Returning
+        False makes Textual skip the binding so the key reaches the
+        focused widget. (Printable characters are additionally filtered
+        from the binding chain by Textual itself while an Input is
+        focused; this guard covers everything else.)
+        """
+        if action == "run_custom_command":
+            try:
+                if isinstance(self.screen, ModalScreen):
+                    return False
+            except NoScreen:
+                pass
+        return super().check_action(action, parameters)
+
+    def action_run_custom_command(self, index: int) -> None:
+        """Run a user-configured command keybinding (see config.py).
+
+        Placeholders in the command template expand against the selected
+        item: {id}, {short_id}, {label}, and {path} — the nearest ancestor
+        folder with a filesystem path, the same resolution "o" uses.
+        """
+        if isinstance(self.screen, ModalScreen):
+            return
+        if not 0 <= index < len(self._custom_commands):
+            return
+        command = self._custom_commands[index]
+        view = self._selected()
+        if view is None:
+            self.notify("Select an item to run the command on", severity="warning")
+            return
+        if view.is_show_more:
+            self.notify("This is a UI placeholder, not a real item", severity="warning")
+            return
+        path = self._find_openable_path(view)
+        if path is None:
+            self.notify(
+                "Cannot run command: no ancestor folder has a filesystem path",
+                severity="warning",
+            )
+            return
+        expanded = expand_command(
+            command.command,
+            item_id=view.id,
+            short_id=view.short_id,
+            path=str(path),
+            label=view.label,
+        )
+        if command.terminal:
+            if not path.is_dir():
+                self.notify(
+                    f"Cannot open terminal: directory does not exist: {path}",
+                    severity="error",
+                )
+                return
+            try:
+                terminal_name = open_terminal(path, command=expanded)
+                self.notify(f"Opened {terminal_name} in {path}", timeout=3)
+            except TerminalNotFoundError as e:
+                self.notify(str(e), severity="error", timeout=10)
+            except OSError as e:
+                self.notify(f"Failed to open terminal: {e}", severity="error")
+        else:
+            try:
+                subprocess.Popen(expanded, shell=True, cwd=str(path))
+                self.notify(
+                    f"Running: {command.description or expanded}", timeout=3
+                )
+            except OSError as e:
+                self.notify(f"Failed to run command: {e}", severity="error")
 
     # ------------------------------------------------------------------
     # Cut / paste

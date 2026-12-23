@@ -1,6 +1,7 @@
 """Tests for terminal detection and launching."""
 
 import os
+import shlex
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -166,3 +167,131 @@ def test_open_terminal_shell_style_launches(tmp_path: Path) -> None:
     shell_cmd = cmd[-1]
     assert f"cd {tmp_path}" in shell_cmd
     assert "exec /bin/zsh" in shell_cmd
+
+
+# ---------------------------------------------------------------------------
+# _build_command with a command (custom keybinding execution)
+# ---------------------------------------------------------------------------
+
+
+def test_build_command_with_command_args_style(tmp_path: Path) -> None:
+    """kitty/foot take the command as trailing argv after the dir flag."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/kitty", "kitty", "flag", "--directory", tmp_path, "vibe run"
+        )
+    assert cmd == [
+        "/usr/bin/kitty",
+        "--directory",
+        str(tmp_path),
+        "sh",
+        "-c",
+        "vibe run; exec /bin/bash",
+    ]
+
+
+def test_build_command_with_command_e_style(tmp_path: Path) -> None:
+    """alacritty/konsole/ghostty take -e sh -c <script>."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/alacritty",
+            "alacritty",
+            "flag",
+            "--working-directory",
+            tmp_path,
+            "vibe run",
+        )
+    assert cmd == [
+        "/usr/bin/alacritty",
+        "--working-directory",
+        str(tmp_path),
+        "-e",
+        "sh",
+        "-c",
+        "vibe run; exec /bin/bash",
+    ]
+
+
+def test_build_command_with_command_dashdash_style(tmp_path: Path) -> None:
+    """wezterm/gnome-terminal separate the command with --."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/wezterm",
+            "wezterm",
+            "flag",
+            "start --cwd",
+            tmp_path,
+            "vibe run",
+        )
+    assert cmd == [
+        "/usr/bin/wezterm",
+        "start",
+        "--cwd",
+        str(tmp_path),
+        "--",
+        "sh",
+        "-c",
+        "vibe run; exec /bin/bash",
+    ]
+
+
+def test_build_command_with_command_estring_style(tmp_path: Path) -> None:
+    """VTE string-style terminals get -e with one quoted command string."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/xfce4-terminal",
+            "xfce4-terminal",
+            "flag",
+            "--working-directory",
+            tmp_path,
+            "vibe '/flan pick up {id}'",
+        )
+    assert cmd[:3] == [
+        "/usr/bin/xfce4-terminal",
+        "--working-directory",
+        str(tmp_path),
+    ]
+    assert cmd[3] == "-e"
+    # The single string must round-trip through GLib shell parsing.
+    assert cmd[4] == "sh -c " + shlex.quote("vibe '/flan pick up {id}'; exec /bin/bash")
+
+
+def test_build_command_with_command_shell_style(tmp_path: Path) -> None:
+    """xterm-style terminals wrap cd + command + exec shell in one script."""
+    with patch.dict(os.environ, {"SHELL": "/bin/zsh"}):
+        cmd = _build_command(
+            "/usr/bin/xterm", "xterm", "shell", "", tmp_path, "vibe run"
+        )
+    assert cmd[:4] == ["/usr/bin/xterm", "-e", "sh", "-c"]
+    assert cmd[4] == f"cd {shlex.quote(str(tmp_path))} && vibe run; exec /bin/zsh"
+
+
+def test_build_command_with_command_unknown_terminal_defaults_to_e(
+    tmp_path: Path,
+) -> None:
+    """Unknown flag-style terminals fall back to the -e convention."""
+    with patch.dict(os.environ, {"SHELL": "/bin/bash"}):
+        cmd = _build_command(
+            "/usr/bin/my-term", "my-term", "flag", "--dir", tmp_path, "echo hi"
+        )
+    assert cmd == [
+        "/usr/bin/my-term",
+        "--dir",
+        str(tmp_path),
+        "-e",
+        "sh",
+        "-c",
+        "echo hi; exec /bin/bash",
+    ]
+
+
+def test_open_terminal_with_command_launches(tmp_path: Path) -> None:
+    """open_terminal passes the command through to the terminal argv."""
+    with patch.dict(os.environ, {"TERMINAL": "kitty", "SHELL": "/bin/bash"}):
+        with patch("shutil.which", return_value="/usr/bin/kitty"):
+            with patch("subprocess.Popen") as mock_popen:
+                mock_popen.return_value = MagicMock()
+                name = open_terminal(tmp_path, command="vibe pick up abc123")
+    assert name == "kitty"
+    cmd = mock_popen.call_args[0][0]
+    assert cmd[-3:] == ["sh", "-c", "vibe pick up abc123; exec /bin/bash"]
