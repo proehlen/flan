@@ -858,6 +858,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("c", "Cycle task status: new → implemented → complete"),
             ("D", "Edit task dependencies (same file only)"),
             ("[ / ]", "Cycle task assignee backward / forward"),
+            ("K / J", "Move a new task up / down within its group (shift+k / shift+j)"),
             ("g", "Manage agents (add, rename, delete)"),
         ],
     ),

@@ -536,6 +536,113 @@ async def test_cycle_status_on_folder_does_nothing(tmp_path: Path) -> None:
         assert len(loaded.tasks) == 0
 
 
+def _tree_task_labels(tree: Tree) -> list[str]:
+    """Task labels in current tree display order."""
+    return [
+        node.data.label
+        for node in _walk(tree.root)
+        if node.data is not None and node.data.is_task
+    ]
+
+
+async def test_shift_k_moves_new_task_up(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_a = _task("A", root.id)
+    task_b = _task("B", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], [task_a, task_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node_b = _find_node(tree, lambda v: v.is_task and v.label == "B")
+        tree.move_cursor(node_b)
+        await _settle(pilot)
+
+        await pilot.press("K")
+        await _settle(pilot)
+
+        # File order swapped, tree reflects it, cursor follows the task.
+        assert [t.label for t in load(flan_path).tasks.values()] == ["B", "A"]
+        assert _tree_task_labels(tree) == ["B", "A"]
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_b.id
+
+
+async def test_shift_j_moves_new_task_down(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_a = _task("A", root.id)
+    task_b = _task("B", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], [task_a, task_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node_a = _find_node(tree, lambda v: v.is_task and v.label == "A")
+        tree.move_cursor(node_a)
+        await _settle(pilot)
+
+        await pilot.press("J")
+        await _settle(pilot)
+
+        assert [t.label for t in load(flan_path).tasks.values()] == ["B", "A"]
+        assert _tree_task_labels(tree) == ["B", "A"]
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_a.id
+
+
+async def test_reorder_key_on_non_new_task_keeps_order(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_impl = _task("Impl", root.id, status=TaskStatus.IMPLEMENTED)
+    task_new = _task("New", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], [task_impl, task_new])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node_impl = _find_node(tree, lambda v: v.is_task and v.label == "Impl")
+        tree.move_cursor(node_impl)
+        await _settle(pilot)
+
+        await pilot.press("J")
+        await pilot.press("K")
+        await _settle(pilot)
+
+        # Implemented tasks cannot be reordered; nothing changes.
+        assert [t.label for t in load(flan_path).tasks.values()] == ["Impl", "New"]
+        assert _tree_task_labels(tree) == ["Impl", "New"]
+
+
+async def test_reorder_key_at_group_edge_keeps_order(tmp_path: Path) -> None:
+    root = _root("parent")
+    task_a = _task("A", root.id)
+    task_b = _task("B", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root], [task_a, task_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node_a = _find_node(tree, lambda v: v.is_task and v.label == "A")
+        tree.move_cursor(node_a)
+        await _settle(pilot)
+
+        # A is already at the top: shift+k is a no-op.
+        await pilot.press("K")
+        await _settle(pilot)
+
+        assert [t.label for t in load(flan_path).tasks.values()] == ["A", "B"]
+        assert _tree_task_labels(tree) == ["A", "B"]
+
+
 async def test_copy_id_key_copies_full_task_id_to_clipboard(tmp_path: Path) -> None:
     root = _root("parent")
     task = _task("Copy me", root.id)
