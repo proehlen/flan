@@ -702,3 +702,89 @@ def test_save_escapes_node_fields(tmp_path: Path) -> None:
 
     loaded = load(ff.path)
     assert loaded.nodes[node.id].label == 'Folder "quoted"'
+
+
+# ---------------------------------------------------------------------------
+# Begin date / deferred tests
+# ---------------------------------------------------------------------------
+
+
+def test_task_begin_date_round_trip(tmp_path: Path) -> None:
+    """begin_date survives a save/load round trip."""
+    from datetime import date
+
+    ff = new_file(tmp_path / "flan.toml", "root")
+    task = Task(
+        id=str(uuid.uuid4()),
+        node=ff.root.id,
+        label="Deferred task",
+        begin_date=date(2999, 1, 1),
+        target_date=date(2999, 6, 1),
+    )
+    ff.tasks[task.id] = task
+    save(ff)
+
+    loaded = load(ff.path)
+    loaded_task = loaded.tasks[task.id]
+    assert loaded_task.begin_date == date(2999, 1, 1)
+    assert loaded_task.target_date == date(2999, 6, 1)
+
+
+def test_task_without_begin_date_round_trip(tmp_path: Path) -> None:
+    """Tasks without begin_date omit the field and load as None."""
+    ff = new_file(tmp_path / "flan.toml", "root")
+    task = Task(id=str(uuid.uuid4()), node=ff.root.id, label="Plain task")
+    ff.tasks[task.id] = task
+    save(ff)
+
+    # The TOML should not contain a begin_date key for this task.
+    import tomllib
+
+    with open(ff.path, "rb") as f:
+        data = tomllib.load(f)
+    assert "begin_date" not in data["task"][0]
+
+    loaded = load(ff.path)
+    assert loaded.tasks[task.id].begin_date is None
+
+
+def test_is_deferred_no_begin_date() -> None:
+    """A task with no begin_date is never deferred."""
+    t = Task(id="x", node="n", label="L")
+    assert t.is_deferred() is False
+
+
+def test_is_deferred_future_begin_date() -> None:
+    """A begin date after today means deferred."""
+    from datetime import date, timedelta
+
+    future = date.today() + timedelta(days=1)
+    t = Task(id="x", node="n", label="L", begin_date=future)
+    assert t.is_deferred() is True
+
+
+def test_is_deferred_past_begin_date() -> None:
+    """A begin date before today means not deferred."""
+    from datetime import date, timedelta
+
+    past = date.today() - timedelta(days=1)
+    t = Task(id="x", node="n", label="L", begin_date=past)
+    assert t.is_deferred() is False
+
+
+def test_is_deferred_today() -> None:
+    """A begin date of today means not deferred (ready to start)."""
+    from datetime import date
+
+    t = Task(id="x", node="n", label="L", begin_date=date.today())
+    assert t.is_deferred() is False
+
+
+def test_is_deferred_with_explicit_today() -> None:
+    """is_deferred accepts an explicit 'today' for deterministic testing."""
+    from datetime import date
+
+    t = Task(id="x", node="n", label="L", begin_date=date(2025, 6, 15))
+    assert t.is_deferred(today=date(2025, 6, 14)) is True
+    assert t.is_deferred(today=date(2025, 6, 15)) is False
+    assert t.is_deferred(today=date(2025, 6, 16)) is False

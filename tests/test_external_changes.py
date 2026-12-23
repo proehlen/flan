@@ -76,7 +76,7 @@ def test_task_state_captures_all_persisted_fields() -> None:
     )
     state = _task_state(t)
     assert state == (
-        "Label", "Desc", None, TaskStatus.IMPLEMENTED, "abc123", ts,
+        "Label", "Desc", None, None, TaskStatus.IMPLEMENTED, "abc123", ts,
         ("dep1", "dep2"), "vibe",
     )
 

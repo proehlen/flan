@@ -119,16 +119,17 @@ class TaskFormResult:
 
     label: str
     description: str | None
+    begin_date: date | None
     target_date: date | None
     status: TaskStatus
     assignee: str | None
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
-    """Add/edit form for a task: label, description, target date, status,
-    assignee.
+    """Add/edit form for a task: label, description, begin/target dates,
+    status, assignee.
 
-    Enter in a single-line field (label, target date), Ctrl+S, or the Save
+    Enter in a single-line field (label, dates), Ctrl+S, or the Save
     button submits; Enter in the description TextArea inserts a newline.
     Escape cancels.
 
@@ -136,6 +137,9 @@ class TaskFormModal(ModalScreen[TaskFormResult | None]):
     option. If the current assignee is not in the master list (free text
     entered previously), it is included as an extra option so it can be
     seen and cleared.
+
+    Begin date and Target date share a row; the "YYYY-MM-DD (optional)"
+    hint lives in each input's placeholder rather than the field label.
     """
 
     CSS = DIALOG_CSS + """
@@ -144,6 +148,15 @@ TaskFormModal { align: center middle; }
     height: 6;
     border: solid $secondary;
     margin-bottom: 1;
+}
+#dates-row {
+    height: auto;
+}
+#dates-row > Vertical {
+    width: 1fr;
+}
+#dates-row Input {
+    width: 100%;
 }
 """
 
@@ -161,6 +174,7 @@ TaskFormModal { align: center middle; }
         title: str,
         label: str = "",
         description: str = "",
+        begin_date: str = "",
         target_date: str = "",
         status: TaskStatus = TaskStatus.NEW,
         assignee: str | None = None,
@@ -170,6 +184,7 @@ TaskFormModal { align: center middle; }
         self._title = title
         self._label = label
         self._description = description
+        self._begin_date = begin_date
         self._target_date = target_date
         self._status = status
         self._assignee = assignee
@@ -197,8 +212,21 @@ TaskFormModal { align: center middle; }
             yield Input(value=self._label, id="label")
             yield Label("Description (optional)")
             yield TextArea(self._description, id="description", soft_wrap=True)
-            yield Label("Target date, YYYY-MM-DD (optional)")
-            yield Input(value=self._target_date, id="target-date")
+            with Horizontal(id="dates-row"):
+                with Vertical():
+                    yield Label("Begin date")
+                    yield Input(
+                        value=self._begin_date,
+                        placeholder="YYYY-MM-DD (optional)",
+                        id="begin-date",
+                    )
+                with Vertical():
+                    yield Label("Target date")
+                    yield Input(
+                        value=self._target_date,
+                        placeholder="YYYY-MM-DD (optional)",
+                        id="target-date",
+                    )
             yield Label("Status")
             yield Select(
                 [(s.value, s) for s in TaskStatus],
@@ -234,6 +262,14 @@ TaskFormModal { align: center middle; }
         if not label:
             error.update("Label must not be empty")
             return
+        raw_begin = self.query_one("#begin-date", Input).value.strip()
+        begin_date: date | None = None
+        if raw_begin:
+            try:
+                begin_date = date.fromisoformat(raw_begin)
+            except ValueError:
+                error.update("Begin date must be a date like 2025-06-01")
+                return
         raw_date = self.query_one("#target-date", Input).value.strip()
         target_date: date | None = None
         if raw_date:
@@ -249,7 +285,7 @@ TaskFormModal { align: center middle; }
             None if raw_assignee == self._UNASSIGNED else str(raw_assignee)
         )
         self.dismiss(
-            TaskFormResult(label, description, target_date, status, assignee)
+            TaskFormResult(label, description, begin_date, target_date, status, assignee)
         )
 
     def action_cancel(self) -> None:

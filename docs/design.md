@@ -22,6 +22,11 @@ first usable release.
 
 - Short label (required)
 - Optional long description
+- Optional **begin date** — when the task becomes ready to start. A task
+  whose begin date is after today is **deferred** (a calculated state,
+  not a stored status): it sorts below new tasks and above completed
+  tasks, is excluded from folder open-task counts, and is ignored by
+  focus mode (treated as not ready to start).
 - Optional target date
 - Optional dependencies on other tasks (intra-file only — see *Invariants*)
 - **Status**: `new` (default) → `implemented` → `complete`
@@ -145,6 +150,7 @@ id = "0194e1a2-6b3f-7def-8a01-23456789abd0"
 node = "0194e1a2-6b3e-7def-8a01-23456789abcf"
 label = "Draft landing page"
 description = "First pass at the copy"
+begin_date = 2025-05-01    # optional; after today → task is deferred
 target_date = 2025-06-01
 depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
 status = "implemented"     # omitted when "new"
@@ -283,8 +289,9 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - The tree view stays clean of IDs; short IDs live in the detail panel and in
   messages.
 - **Open-task counts on folder labels:** every folder label in the tree
-  renders as `Label (N)`, where N is the number of non-completed tasks
-  (new + implemented) in the folder's whole subtree. Counts aggregate up
+  renders as `Label (N)`, where N is the number of non-completed,
+  non-deferred tasks (new + implemented, excluding tasks whose begin date
+  is in the future) in the folder's whole subtree. Counts aggregate up
   every level — a parent includes all descendant folders' open tasks — and
   across reference (read-through) file boundaries. Folders with no open
   tasks show no count (never `(0)`). The count is computed on the view tree
@@ -383,6 +390,7 @@ Default suggestion: `./<slugified-label>`, created if missing.
   with `d` (delete). Only one item is on the clipboard at a time.
 - **Task sorting within folders:** implemented tasks appear first
   (preserving file order), then new tasks (also preserving file order),
+  then deferred tasks (new tasks whose begin date is after today),
   then completed tasks last. Completed tasks
   are ordered by `status_changed_at`
   descending (most recently completed first; tasks without a timestamp
@@ -392,13 +400,21 @@ Default suggestion: `./<slugified-label>`, created if missing.
   completed tasks for that folder. The `H` key cycles global visibility
   through three states: default (first 5 per folder), hidden (no completed
   tasks shown), and all (every completed task shown everywhere).
+- **Deferred tasks:** a new task whose `begin_date` is after today is
+  *deferred* — a calculated state, not a stored status. Deferred tasks
+  render dim with a `⏳ <begin_date>` marker, sort below new tasks and
+  above completed tasks, are excluded from folder open-task counts, and
+  are ignored by focus mode (they do not cause a folder to expand). The
+  add/edit task form places Begin date and Target date on the same row,
+  with the `YYYY-MM-DD (optional)` hint as the input placeholder.
 - **Focus mode (`z`):** a single keypress that hides all completed tasks
   (same as `H` cycling to "hidden"), collapses every folder whose subtree
-  has zero non-completed tasks (`open_count == 0`), and expands all other
-  folders to reveal new and implemented tasks. The root folder always stays
-  expanded. Since `open_count` is independent of completed-task visibility
-  (completed tasks contribute 0 either way), the target expansion state is
-  computed from the current view tree before reloading.
+  has zero non-completed, non-deferred tasks (`open_count == 0`), and
+  expands all other folders to reveal new and implemented tasks. The root
+  folder always stays expanded. Since `open_count` is independent of
+  completed-task visibility (completed and deferred tasks contribute 0
+  either way), the target expansion state is computed from the current
+  view tree before reloading.
 - **Manual task reordering:** new tasks can be reordered within their
   status group with `shift+k` (move up) and `shift+j` (move down) —
   capitals follow the vim `j`/`k` direction convention. The task swaps

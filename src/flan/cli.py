@@ -96,11 +96,13 @@ def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
         "status_changed_at": (
             task.status_changed_at.isoformat() if task.status_changed_at else None
         ),
+        "begin_date": task.begin_date.isoformat() if task.begin_date else None,
         "target_date": task.target_date.isoformat() if task.target_date else None,
         "depends_on": task.depends_on,
         "node_id": task.node,
         "node_label": node.label if node else None,
         "assignee": task.assignee,
+        "deferred": task.is_deferred(),
     }
 
 
@@ -161,7 +163,12 @@ def cmd_list(args: argparse.Namespace) -> int:
     for t in tasks:
         node = flan_file.nodes.get(t.node)
         node_label = node.label if node else "?"
-        status = f" [{t.status.value}]" if t.status != TaskStatus.NEW else ""
+        if t.is_deferred():
+            status = " [deferred]"
+        elif t.status != TaskStatus.NEW:
+            status = f" [{t.status.value}]"
+        else:
+            status = ""
         commit = f" ({t.commit[:12]})" if t.commit else ""
         assignee = f"[{t.assignee}] " if t.assignee else ""
         print(
@@ -184,13 +191,17 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 0
 
     node = flan_file.nodes.get(task.node)
+    status = task.status.value
+    if task.is_deferred():
+        status += " (deferred)"
     print(f"ID:             {task.id}")
     print(f"Label:          {task.label}")
     print(f"Node:           {node.label if node else '?'} ({task.node[:SHORT_ID_LENGTH]})")
-    print(f"Status:         {task.status.value}")
+    print(f"Status:         {status}")
     print(f"Assignee:       {task.assignee or '-'}")
     print(f"Status changed: {task.status_changed_at.isoformat() if task.status_changed_at else '-'}")
     print(f"Commit:         {task.commit or '-'}")
+    print(f"Begin date:     {task.begin_date or '-'}")
     print(f"Target date:    {task.target_date or '-'}")
     print(f"Depends on:     {', '.join(d[:SHORT_ID_LENGTH] for d in task.depends_on) or '-'}")
     print(f"Description:    {task.description or '-'}")
