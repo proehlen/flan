@@ -7,12 +7,13 @@ expansion at dispatch, and the Settings dialog flow.
 
 import json
 import shlex
+import time
 import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Input
+from textual.widgets import Input, Static
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp, FlanTree
@@ -256,6 +257,34 @@ async def test_custom_key_not_triggered_while_modal_open(
         assert isinstance(app.screen, HelpModal)
 
 
+async def test_help_lists_custom_commands(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """The help dialog lists the user's custom command bindings."""
+    _write_commands(
+        isolated_flan_config,
+        [
+            {
+                "key": "v",
+                "command": "echo hi",
+                "terminal": False,
+                "description": "Say hi",
+            }
+        ],
+    )
+    _project(tmp_path)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        statics = [str(s.content) for s in app.screen.query(Static)]
+        assert any("Say hi" in content for content in statics)
+        assert any("Custom commands" in content for content in statics)
+
+
 async def test_custom_letter_key_types_into_modal_input(
     tmp_path: Path, isolated_flan_config: Path
 ) -> None:
@@ -392,8 +421,8 @@ async def test_settings_dialog_rejects_duplicate_key(
         await pilot.click("#form-save")
         await pilot.pause()
 
-        # Still editing: the form shows the error and nothing was added.
-        assert modal._editing is None or modal.query_one("#form").display
+        # Still editing: the form stays open with the error, nothing added.
+        assert modal.query_one("#form").display
         error = modal.query_one("#form-error")
         assert "already assigned" in str(error.content)
         assert len(modal._commands) == 1
@@ -435,3 +464,79 @@ async def test_settings_dialog_deletes_command(
             await pilot.press("v")
             await pilot.pause()
         mock_popen.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# End-to-end (real subprocesses, no mocks)
+# ---------------------------------------------------------------------------
+
+
+async def _wait_for(pilot, path: Path, timeout: float = 5.0) -> None:
+    """Pause until ``path`` exists (real spawned processes)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        await pilot.pause(0.05)
+    raise AssertionError(f"{path} did not appear within {timeout}s")
+
+
+async def test_end_to_end_detached_command(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """terminal: false really spawns the command with cwd={path}."""
+    _write_commands(
+        isolated_flan_config,
+        [{"key": "v", "command": "touch ran-{short_id}.txt", "terminal": False}],
+    )
+    _, _, task = _project(tmp_path)
+    folder = (tmp_path / "website").resolve()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        marker = folder / f"ran-{task.id[:8]}.txt"
+        await _wait_for(pilot, marker)
+
+
+async def test_end_to_end_terminal_launch(
+    tmp_path: Path, isolated_flan_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """terminal: true really launches the detected terminal with the command.
+
+    A fake terminal executable records its argv instead of opening a
+    window, verifying the whole detect → build → spawn pipeline.
+    """
+    log = tmp_path / "terminal-argv.txt"
+    fake_term = tmp_path / "fake-term"
+    fake_term.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + str(log) + "\n", encoding="utf-8"
+    )
+    fake_term.chmod(0o755)
+    monkeypatch.setenv("TERMINAL", str(fake_term))
+
+    _write_commands(
+        isolated_flan_config,
+        [{"key": "v", "command": "echo hello {id}", "terminal": True}],
+    )
+    _, _, task = _project(tmp_path)
+    folder = (tmp_path / "website").resolve()
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        await _wait_for(pilot, log)
+
+    argv = log.read_text(encoding="utf-8").splitlines()
+    # Unknown terminals use the shell-wrapped style:
+    # fake-term -e sh -c 'cd <folder> && <command>; exec $SHELL'
+    assert argv[:3] == ["-e", "sh", "-c"]
+    script = argv[3]
+    assert script.startswith(f"cd {shlex.quote(str(folder))} && echo hello {task.id}")
+    assert "; exec " in script
