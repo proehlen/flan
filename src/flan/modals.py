@@ -8,7 +8,8 @@ Provides the input dialogs used by the TUI editing actions:
 - DependencyPickerModal: fuzzy picker over same-file task labels.
 - DirectoryPickerModal: navigable mini file explorer for choosing a directory.
 - AgentManagementModal: add / rename / delete agents in the master list.
-- SettingsModal: user-level settings (the folder status command).
+- SettingsModal: user-level settings (folder status command + custom
+  command keybindings).
 - HelpModal: scrollable keybinding reference with descriptions.
 """
 
@@ -19,13 +20,25 @@ from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
+from rich.markup import escape as markup_escape
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, OptionList, Select, Static, TextArea
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Input,
+    Label,
+    OptionList,
+    Select,
+    Static,
+    TextArea,
+)
 from textual.widgets.option_list import Option
 
+from flan.config import Command
 from flan.folderstatus import DEFAULT_STATUS_COMMAND
 from flan.model import Agent, Task, TaskStatus
 
@@ -899,23 +912,37 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "General",
         [
             ("?", "Show this help"),
-            ("S", "Settings (folder status command)"),
+            ("S", "Settings (status command, custom command keys)"),
             ("q", "Quit"),
         ],
     ),
 ]
 
 
-class SettingsModal(ModalScreen[str | None]):
-    """User-level settings. Currently only the folder status command.
+@dataclass
+class SettingsResult:
+    """The Settings dialog's result: status command + custom commands."""
 
-    Returns the new command string on save (empty string = disabled),
-    or None on cancel. Enter in the input saves; Escape cancels.
+    status_command: str
+    commands: list[Command]
+
+
+class SettingsModal(ModalScreen[SettingsResult | None]):
+    """User-level settings: folder status command + custom command keys.
+
+    The custom commands section lists the configured keybindings with
+    Add / Edit / Delete buttons; each entry is edited in an inline form
+    (key, command, description, terminal checkbox). Returns a
+    SettingsResult on save, or None on cancel. Enter in the status
+    command input saves everything; Escape cancels.
     """
 
     CSS = DIALOG_CSS + """
 SettingsModal { align: center middle; }
-#hint {
+#dialog {
+    overflow-y: auto;
+}
+#hint, #commands-hint {
     color: $text-muted;
     height: auto;
     margin-top: 1;
@@ -925,18 +952,59 @@ SettingsModal { align: center middle; }
     height: auto;
     margin-top: 1;
 }
+.section {
+    text-style: bold;
+    color: $accent;
+    margin-top: 1;
+}
+#commands {
+    height: auto;
+    max-height: 10;
+    margin: 1 0;
+    border: solid $secondary;
+}
+#cmd-buttons {
+    height: auto;
+}
+#cmd-buttons Button {
+    margin-right: 2;
+}
+#cmd-error {
+    color: $error;
+    height: auto;
+}
+#form {
+    display: none;
+    border: solid $secondary;
+    padding: 0 1;
+    margin-top: 1;
+    height: auto;
+}
+#form-error {
+    color: $error;
+    height: auto;
+}
+#form-buttons {
+    height: auto;
+    margin-top: 1;
+}
+#form-buttons Button {
+    margin-right: 2;
+}
 """
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, current_command: str) -> None:
+    def __init__(self, current_command: str, commands: list[Command]) -> None:
         super().__init__()
         self._current_command = current_command
+        self._commands = list(commands)
+        self._editing: int | None = None  # index being edited; None = adding
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label("Settings", id="title")
-            yield Label("Folder status command")
+            yield Label("Folder status command", classes="section")
             yield Input(value=self._current_command, id="command")
             yield Label(
                 "Run in each real folder's directory; {path} expands to the "
@@ -946,24 +1014,168 @@ SettingsModal { align: center middle; }
                 id="hint",
             )
             yield Label(f"Default: {DEFAULT_STATUS_COMMAND}", id="default-command")
+            yield Label("Custom commands", classes="section")
+            yield OptionList(id="commands", markup=False)
+            with Horizontal(id="cmd-buttons"):
+                yield Button("Add", id="add")
+                yield Button("Edit", id="edit")
+                yield Button("Delete", id="delete")
+            yield Label("", id="cmd-error")
+            yield Label(
+                "Each entry runs on a keypress; {id}, {short_id}, {path} and "
+                "{label} expand to the selected item, shell-quoted (do not add "
+                "your own quotes around them). {path} is the nearest real "
+                "folder, like the o key. Custom keys override built-in "
+                "bindings. Stored in your user config, never in flan.toml.",
+                id="commands-hint",
+            )
+            with Vertical(id="form"):
+                yield Label("Key", classes="section")
+                yield Input(placeholder="e.g. v or ctrl+x", id="form-key")
+                yield Label("Command", classes="section")
+                yield Input(
+                    placeholder="e.g. vibe '/flan please pick up {id}'",
+                    id="form-command",
+                )
+                yield Label("Description (shown in help)", classes="section")
+                yield Input(
+                    placeholder="e.g. Pick up task in Vibe", id="form-description"
+                )
+                yield Checkbox(
+                    "Open in a terminal and run the command inside",
+                    value=True,
+                    id="form-terminal",
+                )
+                yield Label("", id="form-error")
+                with Horizontal(id="form-buttons"):
+                    yield Button("Save entry", variant="primary", id="form-save")
+                    yield Button("Cancel entry", id="form-cancel")
             with Horizontal(id="buttons"):
                 yield Button("Save", variant="primary", id="save")
                 yield Button("Reset to default", id="reset")
                 yield Button("Cancel", id="cancel")
 
     def on_mount(self) -> None:
+        self._rebuild_commands()
         self.query_one("#command", Input).focus()
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        self.dismiss(event.value.strip())
+    # -- command list ------------------------------------------------------
+
+    def _rebuild_commands(self) -> None:
+        option_list = self.query_one("#commands", OptionList)
+        option_list.clear_options()
+        for index, command in enumerate(self._commands):
+            text = command.key
+            text += f" — {command.description or command.command}"
+            if not command.terminal:
+                text += " (no terminal)"
+            option_list.add_option(Option(Text(text), id=str(index)))
+        if option_list.option_count:
+            option_list.highlighted = 0
+        self.query_one("#cmd-error", Label).update("")
+
+    def _selected_command_index(self) -> int | None:
+        highlighted = self.query_one("#commands", OptionList).highlighted
+        if highlighted is None or highlighted >= len(self._commands):
+            return None
+        return highlighted
+
+    # -- entry form ----------------------------------------------------------
+
+    def _show_form(self, index: int | None) -> None:
+        self._editing = index
+        self.query_one("#form").display = True
+        self.query_one("#form-error", Label).update("")
+        if index is None:
+            self.query_one("#form-key", Input).value = ""
+            self.query_one("#form-command", Input).value = ""
+            self.query_one("#form-description", Input).value = ""
+            self.query_one("#form-terminal", Checkbox).value = True
+        else:
+            command = self._commands[index]
+            self.query_one("#form-key", Input).value = command.key
+            self.query_one("#form-command", Input).value = command.command
+            self.query_one("#form-description", Input).value = command.description
+            self.query_one("#form-terminal", Checkbox).value = command.terminal
+        self.query_one("#form-key", Input).focus()
+
+    def _hide_form(self) -> None:
+        self._editing = None
+        self.query_one("#form").display = False
+
+    def _save_form(self) -> None:
+        key = self.query_one("#form-key", Input).value.strip()
+        command = self.query_one("#form-command", Input).value.strip()
+        description = self.query_one("#form-description", Input).value.strip()
+        terminal = self.query_one("#form-terminal", Checkbox).value
+        error = self.query_one("#form-error", Label)
+        if not key:
+            error.update("Key must not be empty")
+            return
+        if not command:
+            error.update("Command must not be empty")
+            return
+        for index, existing in enumerate(self._commands):
+            if index != self._editing and existing.key == key:
+                error.update(f"Key {key!r} is already assigned")
+                return
+        entry = Command(
+            key=key, command=command, terminal=terminal, description=description
+        )
+        if self._editing is None:
+            self._commands.append(entry)
+        else:
+            self._commands[self._editing] = entry
+        self._hide_form()
+        self._rebuild_commands()
+
+    # -- message handlers ----------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "save":
-            self.dismiss(self.query_one("#command", Input).value.strip())
-        elif event.button.id == "reset":
+        button_id = event.button.id
+        if button_id == "save":
+            self._save_all()
+        elif button_id == "reset":
             self.query_one("#command", Input).value = DEFAULT_STATUS_COMMAND
-        else:
+        elif button_id == "cancel":
             self.dismiss(None)
+        elif button_id == "add":
+            self._show_form(None)
+        elif button_id == "edit":
+            index = self._selected_command_index()
+            if index is None:
+                self.query_one("#cmd-error", Label).update(
+                    "Select a command to edit"
+                )
+            else:
+                self._show_form(index)
+        elif button_id == "delete":
+            index = self._selected_command_index()
+            if index is None:
+                self.query_one("#cmd-error", Label).update(
+                    "Select a command to delete"
+                )
+            else:
+                del self._commands[index]
+                self._rebuild_commands()
+        elif button_id == "form-save":
+            self._save_form()
+        elif button_id == "form-cancel":
+            self._hide_form()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "command":
+            self._save_all()
+        elif event.input.id in ("form-key", "form-command", "form-description"):
+            self._save_form()
+
+    def _save_all(self) -> None:
+        self.dismiss(
+            SettingsResult(
+                status_command=self.query_one("#command", Input).value.strip(),
+                commands=list(self._commands),
+            )
+        )
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -972,7 +1184,9 @@ SettingsModal { align: center middle; }
 class HelpModal(ModalScreen[None]):
     """Scrollable keybinding reference with descriptions.
 
-    Enter, Escape, or ? closes.
+    Enter, Escape, or ? closes. Lists the user's custom command
+    keybindings (from the user config) in their own section when any
+    are configured.
     """
 
     CSS = DIALOG_CSS + """
@@ -995,6 +1209,10 @@ HelpModal { align: center middle; }
         Binding("question_mark", "close", "Close"),
     ]
 
+    def __init__(self, commands: list[Command] | None = None) -> None:
+        super().__init__()
+        self._commands = commands or []
+
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label("Flan Keybindings", id="title")
@@ -1002,6 +1220,19 @@ HelpModal { align: center middle; }
                 for section_title, entries in HELP_SECTIONS:
                     yield Label(section_title, classes="help-section")
                     for key, description in entries:
+                        yield Static(
+                            f"  [bold $primary]{key}[/bold $primary]  {description}",
+                            markup=True,
+                        )
+                if self._commands:
+                    yield Label("Custom commands (user config)", classes="help-section")
+                    for command in self._commands:
+                        # User-sourced strings are escaped: they must render
+                        # literally, never as markup.
+                        key = markup_escape(command.key)
+                        description = markup_escape(
+                            command.description or command.command
+                        )
                         yield Static(
                             f"  [bold $primary]{key}[/bold $primary]  {description}",
                             markup=True,
