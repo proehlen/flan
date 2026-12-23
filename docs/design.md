@@ -282,6 +282,16 @@ Default suggestion: `./<slugified-label>`, created if missing.
   | *(none)* | Root | Top-level container |
 - The tree view stays clean of IDs; short IDs live in the detail panel and in
   messages.
+- **Open-task counts on folder labels:** every folder label in the tree
+  renders as `Label (N)`, where N is the number of non-completed tasks
+  (new + implemented) in the folder's whole subtree. Counts aggregate up
+  every level — a parent includes all descendant folders' open tasks — and
+  across reference (read-through) file boundaries. Folders with no open
+  tasks show no count (never `(0)`). The count is computed on the view tree
+  (`ViewNode.open_count`), so it is independent of completed-task visibility
+  settings (hidden/truncated completed tasks never affect it) and refreshes
+  on every view rebuild. Task labels never carry counts; the count renders
+  dim after the folder label.
 - **Responsive layout:** in windows wider than 80 columns the detail pane
   sits beside the tree; at 80 columns or narrower it moves below the tree.
   The orientation switches live when the terminal is resized.

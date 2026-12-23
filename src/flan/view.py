@@ -55,6 +55,7 @@ class ViewNode:
     parent: ViewNode | None = field(default=None, repr=False, compare=False)
     is_show_more: bool = False  # True for the "show more completed" pseudo-node
     hidden_count: int = 0  # Number of completed tasks hidden behind this node
+    open_count: int = 0  # Non-completed (new + implemented) tasks in this subtree
 
     @property
     def short_id(self) -> str:
@@ -158,6 +159,7 @@ def _build_node(
             hide_completed=hide_completed,
             expanded_completed=expanded_completed,
         )
+        view.open_count = sum(c.open_count for c in view.children)
         return view
 
     _add_children(
@@ -169,6 +171,7 @@ def _build_node(
         hide_completed=hide_completed,
         expanded_completed=expanded_completed,
     )
+    view.open_count = sum(c.open_count for c in view.children)
     return view
 
 
@@ -272,6 +275,7 @@ def _build_task(task: Task, flan_file: FlanFile) -> ViewNode:
         is_task=True,
         flan_file=flan_file,
         task=task,
+        open_count=0 if task.status == TaskStatus.COMPLETE else 1,
     )
 
 

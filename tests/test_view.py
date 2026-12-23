@@ -540,3 +540,149 @@ def test_show_more_node_has_correct_parent(tmp_path: Path) -> None:
     show_more = next(c for c in folder_view.children if c.is_show_more)
     assert show_more.parent is folder_view
     assert show_more.hidden_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Open task counts (non-completed tasks aggregated per folder subtree)
+# ---------------------------------------------------------------------------
+
+
+def test_open_count_counts_non_completed_tasks(tmp_path: Path) -> None:
+    root = _root("parent")
+    new_task = _task("New", root.id, status=TaskStatus.NEW)
+    impl_task = _task("Implemented", root.id, status=TaskStatus.IMPLEMENTED)
+    done_task = _task("Done", root.id, status=TaskStatus.COMPLETE)
+    _write_flan(tmp_path / "flan.toml", [root], [new_task, impl_task, done_task])
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    # New + implemented count; completed does not.
+    assert view.open_count == 2
+    counts = {c.label: c.open_count for c in view.children}
+    assert counts == {"Implemented": 1, "New": 1, "Done": 0}
+
+
+def test_open_count_aggregates_up_the_tree(tmp_path: Path) -> None:
+    """The task's example: folders with 3, 4, 5 open tasks → root shows 12."""
+    root = _root("parent")
+    folders = [_virtual(f"Folder {i}", root.id) for i in range(3)]
+    tasks = []
+    for folder, count in zip(folders, [3, 4, 5]):
+        tasks.extend(
+            _task(f"{folder.label} task {j}", folder.id) for j in range(count)
+        )
+    # Two other folders with no tasks contribute nothing.
+    folders.extend([_virtual("Empty A", root.id), _virtual("Empty B", root.id)])
+    _write_flan(tmp_path / "flan.toml", [root] + folders, tasks)
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 12
+    by_label = {c.label: c for c in view.children}
+    assert by_label["Folder 0"].open_count == 3
+    assert by_label["Folder 1"].open_count == 4
+    assert by_label["Folder 2"].open_count == 5
+    assert by_label["Empty A"].open_count == 0
+    assert by_label["Empty B"].open_count == 0
+
+
+def test_open_count_nested_folders_accumulate(tmp_path: Path) -> None:
+    root = _root("parent")
+    outer = _virtual("Outer", root.id)
+    inner = _virtual("Inner", outer.id)
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, outer, inner],
+        [
+            _task("Root task", root.id),
+            _task("Outer task", outer.id),
+            _task("Inner task", inner.id),
+            _task("Inner done", inner.id, status=TaskStatus.COMPLETE),
+        ],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 3
+    outer_view = view.children[0]
+    assert outer_view.label == "Outer"
+    assert outer_view.open_count == 2
+    inner_view = outer_view.children[0]
+    assert inner_view.label == "Inner"
+    assert inner_view.open_count == 1
+
+
+def test_open_count_zero_when_all_tasks_completed(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, folder],
+        [
+            _task("Done 1", folder.id, status=TaskStatus.COMPLETE),
+            _task("Done 2", folder.id, status=TaskStatus.COMPLETE),
+        ],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 0
+    assert view.children[0].open_count == 0
+
+
+def test_open_count_includes_reference_subtrees(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("stale-label", root.id, "child")
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, ref],
+        [_task("Parent task", root.id)],
+    )
+
+    child_root = _root("Child Root")
+    child_folder = _virtual("Child folder", child_root.id)
+    _write_flan(
+        tmp_path / "child" / "flan.toml",
+        [child_root, child_folder],
+        [
+            _task("Child task", child_root.id),
+            _task("Grandchild task", child_folder.id),
+            _task("Child done", child_folder.id, status=TaskStatus.COMPLETE),
+        ],
+    )
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    # Root aggregates its own task plus the read-through reference subtree.
+    assert view.open_count == 3
+    ref_view = view.children[0]
+    assert ref_view.boundary is True
+    assert ref_view.open_count == 2
+
+
+def test_open_count_missing_reference_is_zero(tmp_path: Path) -> None:
+    root = _root("parent")
+    ref = _reference("gone", root.id, "nonexistent")
+    _write_flan(tmp_path / "flan.toml", [root, ref], [_task("Task", root.id)])
+
+    view = build_view(load(tmp_path / "flan.toml"))
+
+    assert view.open_count == 1
+    assert view.children[0].state == NodeState.MISSING
+    assert view.children[0].open_count == 0
+
+
+def test_open_count_independent_of_completed_visibility(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [_task("New", root.id), _task("Impl", root.id, status=TaskStatus.IMPLEMENTED)]
+    tasks += [
+        _task(f"Done {i}", root.id, status=TaskStatus.COMPLETE) for i in range(8)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    flan_file = load(tmp_path / "flan.toml")
+    # Default (truncated completed list with a show-more node), hidden
+    # completed, and show-all must all report the same open count.
+    assert build_view(flan_file).open_count == 2
+    assert build_view(flan_file, hide_completed=True).open_count == 2
+    assert build_view(flan_file, show_all_completed=True).open_count == 2

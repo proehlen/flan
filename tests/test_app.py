@@ -140,8 +140,10 @@ async def test_tree_renders_hierarchy_with_task_labels(tmp_path: Path) -> None:
         await _settle(pilot)
         tree = app.query_one("#tree", Tree)
         labels = _tree_labels(tree)
-        assert "my-project" in labels
-        assert any("Someday" in l for l in labels)
+        # Folder labels carry the count of non-completed tasks in their
+        # subtree: the root aggregates its own task plus Someday's.
+        assert "my-project (2)" in labels
+        assert any("Someday (1)" in l for l in labels)
         assert "Root task" in labels
         assert "Someday task" in labels
 
@@ -534,6 +536,66 @@ async def test_cycle_status_on_folder_does_nothing(tmp_path: Path) -> None:
         # No crash, no file change
         loaded = load(tmp_path / "flan.toml")
         assert len(loaded.tasks) == 0
+
+
+# ---------------------------------------------------------------------------
+# Folder open-task counts in tree labels
+# ---------------------------------------------------------------------------
+
+
+async def test_folder_labels_show_open_task_counts(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    empty = _virtual("Empty", root.id)
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, folder, empty],
+        [
+            _task("Root task", root.id),
+            _task("Folder task A", folder.id),
+            _task("Folder task B", folder.id, status=TaskStatus.IMPLEMENTED),
+            _task("Folder done", folder.id, status=TaskStatus.COMPLETE),
+        ],
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        labels = _tree_labels(app.query_one("#tree", Tree))
+        # Root aggregates its own task plus the folder's two open tasks.
+        assert "parent (3)" in labels
+        assert any("Folder (2)" in l for l in labels)
+        # No open tasks → no parenthesised count.
+        assert any("Empty" in l for l in labels)
+        assert not any("Empty (" in l for l in labels)
+        # Task labels never carry counts.
+        assert "Root task" in labels
+        assert "Folder task A" in labels
+
+
+async def test_folder_count_updates_when_task_completed(tmp_path: Path) -> None:
+    root = _root("parent")
+    task = _task("Cycle me", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        assert "parent (1)" in _tree_labels(tree)
+
+        # new → implemented: still counts as open.
+        tree.move_cursor(_find_node(tree, lambda v: v.is_task))
+        await pilot.press("c")
+        await _settle(pilot)
+        assert "parent (1)" in _tree_labels(tree)
+
+        # implemented → complete: no longer open, count disappears.
+        await pilot.press("c")
+        await _settle(pilot)
+        labels = _tree_labels(tree)
+        assert "parent (1)" not in labels
+        assert any(l == "parent" for l in labels)
 
 
 def _tree_task_labels(tree: Tree) -> list[str]:

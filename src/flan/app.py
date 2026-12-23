@@ -38,6 +38,10 @@ tasks are shown per folder; a "show more" node appears when more are hidden.
 Press Enter on that node to expand all completed tasks in that folder, or
 use H to cycle visibility globally.
 
+Folder labels show the number of non-completed (new + implemented) tasks
+in their whole subtree as "Label (N)", aggregated up every level and across
+reference boundaries; folders with no open tasks show no count.
+
 Session state (expanded folders, cursor position, completed-task visibility)
 is persisted across sessions in the XDG state directory, keyed by flan file
 path. Saved on tree expansion/collapse, cursor movement, and quit; restored
@@ -664,7 +668,8 @@ class FlanApp(App):
             self._populate(child_node, child)
 
     def _label_for(self, view: ViewNode) -> Text:
-        """Build the tree label: cut marker, folder-type icon, label, status, state.
+        """Build the tree label: cut marker, folder-type icon, label, open-task
+        count (folders), status, state.
 
         Folder-type icons for real folders (📁 inline, 📄 reference) carry
         style metadata (``flan_folder_icon``) so that clicks on them can be
@@ -692,6 +697,11 @@ class FlanApp(App):
         if task is not None and task.assignee is not None:
             parts.append((f"[{task.assignee}] ", "dim cyan"))
         parts.append((view.label, label_style))
+        if not view.is_task and view.open_count:
+            # Folder label carries the count of non-completed tasks in its
+            # whole subtree (aggregated up from descendants, across reference
+            # boundaries). Zero counts are omitted entirely.
+            parts.append((f" ({view.open_count})", "dim"))
         if task is not None:
             if task.status == TaskStatus.IMPLEMENTED:
                 commit = f" {task.commit[:7]}" if task.commit else ""
