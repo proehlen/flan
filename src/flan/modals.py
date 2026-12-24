@@ -140,6 +140,7 @@ class TaskFormModal(ModalScreen[TaskFormResult | None]):
 
     Begin date and Target date share a row; the "YYYY-MM-DD (optional)"
     hint lives in each input's placeholder rather than the field label.
+    Status and Assigned to also share a row.
     """
 
     CSS = DIALOG_CSS + """
@@ -157,6 +158,16 @@ TaskFormModal { align: center middle; }
     height: auto;
 }
 #dates-row Input {
+    width: 100%;
+}
+#status-assignee-row {
+    height: auto;
+}
+#status-assignee-row > Vertical {
+    width: 1fr;
+    height: auto;
+}
+#status-assignee-row Select {
     width: 100%;
 }
 """
@@ -228,18 +239,21 @@ TaskFormModal { align: center middle; }
                         placeholder="YYYY-MM-DD (optional)",
                         id="target-date",
                     )
-            yield Label("Status")
-            yield Select(
-                [(s.value, s) for s in TaskStatus],
-                value=self._status,
-                id="status",
-            )
-            yield Label("Assigned to")
-            yield Select(
-                assignee_options,
-                value=current_assignee,
-                id="assignee",
-            )
+            with Horizontal(id="status-assignee-row"):
+                with Vertical():
+                    yield Label("Status")
+                    yield Select(
+                        [(s.value, s) for s in TaskStatus],
+                        value=self._status,
+                        id="status",
+                    )
+                with Vertical():
+                    yield Label("Assigned to")
+                    yield Select(
+                        assignee_options,
+                        value=current_assignee,
+                        id="assignee",
+                    )
             yield Label("", id="error")
             with Horizontal(id="buttons"):
                 yield Button("Save", id="save", variant="primary")

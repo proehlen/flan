@@ -407,6 +407,7 @@ Default suggestion: `./<slugified-label>`, created if missing.
   are ignored by focus mode (they do not cause a folder to expand). The
   add/edit task form places Begin date and Target date on the same row,
   with the `YYYY-MM-DD (optional)` hint as the input placeholder.
+  Status and Assigned to also share a row.
 - **Focus mode (`z`):** a single keypress that hides all completed tasks
   (same as `H` cycling to "hidden"), collapses every folder whose subtree
   has zero non-completed, non-deferred tasks (`open_count == 0`), and
