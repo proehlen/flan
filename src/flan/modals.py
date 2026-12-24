@@ -22,6 +22,7 @@ from pathlib import Path
 
 from rich.markup import escape as markup_escape
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -67,6 +68,12 @@ DIALOG_CSS = """
     margin-right: 2;
 }
 """
+
+# Terminal width (columns) above which the task form switches from its
+# single-column layout to the two-column layout. Same threshold as
+# NARROW_LAYOUT_MAX_WIDTH in app.py; defined here separately because
+# app.py imports this module (a shared import would be circular).
+NARROW_FORM_MAX_WIDTH = 80
 
 
 def fuzzy_match(query: str, text: str) -> bool:
@@ -138,20 +145,39 @@ class TaskFormModal(ModalScreen[TaskFormResult | None]):
     entered previously), it is included as an extra option so it can be
     seen and cleared.
 
-    Begin date and Target date share a row; the "YYYY-MM-DD (optional)"
-    hint lives in each input's placeholder rather than the field label.
-    Status and Assigned to also share a row.
+    The form has two responsive layouts, switched live on terminal
+    resize via the ``wide`` class (threshold: NARROW_FORM_MAX_WIDTH):
+
+    - Narrow (<= 80 columns): a single column. Begin date and Target
+      date share a row; Status and Assigned to also share a row; the
+      "YYYY-MM-DD (optional)" hint lives in each input's placeholder
+      rather than the field label.
+    - Wide (> 80 columns): two columns. The left column holds the label
+      and a description that expands to fill the available vertical
+      space; the right column stacks Begin date, Target date, Status,
+      Assigned to, Save and Cancel one per row, sharing no rows.
     """
 
     CSS = DIALOG_CSS + """
 TaskFormModal { align: center middle; }
+/* Single-column layout (default): the original form, with the
+   description one row taller. */
+#body {
+    layout: vertical;
+    height: auto;
+}
+#left-column, #right-column {
+    width: 100%;
+    height: auto;
+}
 #description {
-    height: 6;
+    height: 7;
     border: solid $secondary;
     margin-bottom: 1;
 }
 #dates-row {
     height: auto;
+    layout: horizontal;
 }
 #dates-row > Vertical {
     width: 1fr;
@@ -162,6 +188,7 @@ TaskFormModal { align: center middle; }
 }
 #status-assignee-row {
     height: auto;
+    layout: horizontal;
 }
 #status-assignee-row > Vertical {
     width: 1fr;
@@ -169,6 +196,40 @@ TaskFormModal { align: center middle; }
 }
 #status-assignee-row Select {
     width: 100%;
+}
+/* Two-column layout: label + expanding description on the left, every
+   other field and the buttons stacked one per row on the right. */
+TaskFormModal.wide #dialog {
+    width: 90%;
+    height: 80%;
+}
+TaskFormModal.wide #body {
+    layout: horizontal;
+    height: 1fr;
+}
+TaskFormModal.wide #left-column {
+    width: 2fr;
+    height: 100%;
+}
+TaskFormModal.wide #right-column {
+    width: 1fr;
+    height: auto;
+}
+TaskFormModal.wide #description {
+    height: 1fr;
+}
+TaskFormModal.wide #dates-row {
+    layout: vertical;
+}
+TaskFormModal.wide #status-assignee-row {
+    layout: vertical;
+}
+TaskFormModal.wide #buttons {
+    layout: vertical;
+}
+TaskFormModal.wide #buttons Button {
+    width: 100%;
+    margin-right: 0;
 }
 """
 
@@ -220,47 +281,57 @@ TaskFormModal { align: center middle; }
 
         with Vertical(id="dialog"):
             yield Label(self._title, id="title")
-            yield Label("Label")
-            yield Input(value=self._label, id="label")
-            yield Label("Description (optional)")
-            yield TextArea(self._description, id="description", soft_wrap=True)
-            with Horizontal(id="dates-row"):
-                with Vertical():
-                    yield Label("Begin date")
-                    yield Input(
-                        value=self._begin_date,
-                        placeholder="YYYY-MM-DD (optional)",
-                        id="begin-date",
+            with Horizontal(id="body"):
+                with Vertical(id="left-column"):
+                    yield Label("Label")
+                    yield Input(value=self._label, id="label")
+                    yield Label("Description (optional)")
+                    yield TextArea(
+                        self._description, id="description", soft_wrap=True
                     )
-                with Vertical():
-                    yield Label("Target date")
-                    yield Input(
-                        value=self._target_date,
-                        placeholder="YYYY-MM-DD (optional)",
-                        id="target-date",
-                    )
-            with Horizontal(id="status-assignee-row"):
-                with Vertical():
-                    yield Label("Status")
-                    yield Select(
-                        [(s.value, s) for s in TaskStatus],
-                        value=self._status,
-                        id="status",
-                    )
-                with Vertical():
-                    yield Label("Assigned to")
-                    yield Select(
-                        assignee_options,
-                        value=current_assignee,
-                        id="assignee",
-                    )
-            yield Label("", id="error")
-            with Horizontal(id="buttons"):
-                yield Button("Save", id="save", variant="primary")
-                yield Button("Cancel", id="cancel")
+                with Vertical(id="right-column"):
+                    with Horizontal(id="dates-row"):
+                        with Vertical():
+                            yield Label("Begin date")
+                            yield Input(
+                                value=self._begin_date,
+                                placeholder="YYYY-MM-DD (optional)",
+                                id="begin-date",
+                            )
+                        with Vertical():
+                            yield Label("Target date")
+                            yield Input(
+                                value=self._target_date,
+                                placeholder="YYYY-MM-DD (optional)",
+                                id="target-date",
+                            )
+                    with Horizontal(id="status-assignee-row"):
+                        with Vertical():
+                            yield Label("Status")
+                            yield Select(
+                                [(s.value, s) for s in TaskStatus],
+                                value=self._status,
+                                id="status",
+                            )
+                        with Vertical():
+                            yield Label("Assigned to")
+                            yield Select(
+                                assignee_options,
+                                value=current_assignee,
+                                id="assignee",
+                            )
+                    yield Label("", id="error")
+                    with Horizontal(id="buttons"):
+                        yield Button("Save", id="save", variant="primary")
+                        yield Button("Cancel", id="cancel")
 
     def on_mount(self) -> None:
         self.query_one("#label", Input).focus()
+
+    def on_resize(self, event: events.Resize) -> None:
+        # Switch between the single-column and two-column layouts live,
+        # including on the initial layout.
+        self.set_class(event.size.width > NARROW_FORM_MAX_WIDTH, "wide")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self._save()

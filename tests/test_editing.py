@@ -19,6 +19,7 @@ from textual.widgets._tree import TreeNode
 from flan.app import DetailPane, FlanApp
 from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
 from flan.modals import (
+    NARROW_FORM_MAX_WIDTH,
     ConfirmModal,
     DependencyPickerModal,
     DirectoryPickerModal,
@@ -315,6 +316,167 @@ async def test_add_task_ctrl_s_empty_label_shows_error(tmp_path: Path) -> None:
         # Modal stays open with an error; nothing saved.
         assert isinstance(app.screen, TaskFormModal)
         assert load(tmp_path / "flan.toml").tasks == {}
+
+
+# ---------------------------------------------------------------------------
+# Task form layouts
+# ---------------------------------------------------------------------------
+
+
+async def _open_task_form(pilot, app: FlanApp) -> TaskFormModal:
+    """Open the add-task form and return the modal screen."""
+    await _settle(pilot)
+    await pilot.press("a")
+    await _settle(pilot)
+    screen = app.screen
+    assert isinstance(screen, TaskFormModal)
+    return screen
+
+
+async def test_task_form_narrow_layout(tmp_path: Path) -> None:
+    """At the threshold width the form keeps the single-column layout with
+    shared rows, and the description is one row taller than the original 6."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(NARROW_FORM_MAX_WIDTH, 40)) as pilot:
+        screen = await _open_task_form(pilot, app)
+        assert not screen.has_class("wide")
+
+        description = screen.query_one("#description", TextArea)
+        assert description.region.height == 7
+
+        # Begin/Target share a row; Status/Assigned to share a row;
+        # Save/Cancel share a row.
+        begin = screen.query_one("#begin-date").region
+        target = screen.query_one("#target-date").region
+        assert begin.y == target.y
+        assert begin.x < target.x
+        status = screen.query_one("#status").region
+        assignee = screen.query_one("#assignee").region
+        assert status.y == assignee.y
+        assert status.x < assignee.x
+        save = screen.query_one("#save").region
+        cancel = screen.query_one("#cancel").region
+        assert save.y == cancel.y
+        assert save.x < cancel.x
+
+        # Single column: every field starts at the same left edge.
+        label = screen.query_one("#label").region
+        assert begin.x == label.x == status.x == save.x
+
+
+async def test_task_form_wide_layout(tmp_path: Path) -> None:
+    """Above the threshold the form uses two columns: label and an expanding
+    description on the left; every other field and the buttons stacked one
+    per row on the right."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _open_task_form(pilot, app)
+        assert screen.has_class("wide")
+
+        left = screen.query_one("#left-column").region
+        right = screen.query_one("#right-column").region
+        # Side by side: same top row, right column right of the left column.
+        assert left.y == right.y
+        assert right.x >= left.x + left.width
+
+        # Right column: each field and button on its own row, in form order.
+        rows = [
+            screen.query_one(sel).region
+            for sel in (
+                "#begin-date",
+                "#target-date",
+                "#status",
+                "#assignee",
+                "#save",
+                "#cancel",
+            )
+        ]
+        ys = [r.y for r in rows]
+        assert ys == sorted(ys)
+        assert len(set(ys)) == len(ys)  # no two share a row
+        for r in rows:
+            assert r.x >= right.x  # all inside the right column
+        # Buttons stacked vertically at the same left edge.
+        assert rows[4].x == rows[5].x
+
+        # The description expands to fill the left column's vertical space
+        # (everything below the label field, minus its 1-row bottom margin).
+        description = screen.query_one("#description", TextArea).region
+        assert description.height > 7
+        assert description.x == left.x
+        assert description.bottom == left.bottom - 1
+
+
+async def test_task_form_layout_boundary(tmp_path: Path) -> None:
+    """One column above the threshold is wide; the threshold itself is narrow."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(NARROW_FORM_MAX_WIDTH + 1, 40)) as pilot:
+        screen = await _open_task_form(pilot, app)
+        assert screen.has_class("wide")
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(NARROW_FORM_MAX_WIDTH, 40)) as pilot:
+        screen = await _open_task_form(pilot, app)
+        assert not screen.has_class("wide")
+
+
+async def test_task_form_resize_switches_layout_live(tmp_path: Path) -> None:
+    """Resizing the terminal toggles the form layout in both directions."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _open_task_form(pilot, app)
+        assert screen.has_class("wide")
+
+        await pilot.resize_terminal(NARROW_FORM_MAX_WIDTH, 40)
+        await _settle(pilot)
+        assert not screen.has_class("wide")
+        assert screen.query_one("#description", TextArea).region.height == 7
+        begin = screen.query_one("#begin-date").region
+        target = screen.query_one("#target-date").region
+        assert begin.y == target.y
+
+        await pilot.resize_terminal(120, 40)
+        await _settle(pilot)
+        assert screen.has_class("wide")
+        begin = screen.query_one("#begin-date").region
+        target = screen.query_one("#target-date").region
+        assert begin.y < target.y
+
+
+async def test_task_form_wide_layout_saves(tmp_path: Path) -> None:
+    """The wide layout still submits correctly (all widget ids unchanged)."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open_task_form(pilot, app)
+        await _fill_task_form(
+            pilot,
+            app,
+            label="Write docs",
+            description="First pass",
+            **{"begin-date": "2025-06-01", "target-date": "2025-06-02"},
+        )
+
+        saved = load(tmp_path / "flan.toml")
+        task = next(t for t in saved.tasks.values() if t.label == "Write docs")
+        assert task.node == root.id
+        assert task.description == "First pass"
+        assert task.begin_date == date(2025, 6, 1)
+        assert task.target_date == date(2025, 6, 2)
 
 
 # ---------------------------------------------------------------------------

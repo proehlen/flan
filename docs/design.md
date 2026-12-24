@@ -404,10 +404,17 @@ Default suggestion: `./<slugified-label>`, created if missing.
   *deferred* — a calculated state, not a stored status. Deferred tasks
   render dim with a `⏳ <begin_date>` marker, sort below new tasks and
   above completed tasks, are excluded from folder open-task counts, and
-  are ignored by focus mode (they do not cause a folder to expand). The
-  add/edit task form places Begin date and Target date on the same row,
-  with the `YYYY-MM-DD (optional)` hint as the input placeholder.
-  Status and Assigned to also share a row.
+  are ignored by focus mode (they do not cause a folder to expand).
+- **Responsive task form:** the add/edit task dialog has two layouts,
+  switched live on terminal resize at the same 80-column threshold as the
+  main layout. At 80 columns or narrower it is a single column: Begin date
+  and Target date share a row (the `YYYY-MM-DD (optional)` hint lives in
+  each input's placeholder), Status and Assigned to share a row, and the
+  description input is 7 rows tall. Above 80 columns it becomes two
+  columns: the left column holds the label and a description that expands
+  to fill the available vertical space; the right column stacks Begin
+  date, Target date, Status, Assigned to, Save and Cancel one per row,
+  sharing no rows, with the buttons stacked vertically at the bottom.
 - **Focus mode (`z`):** a single keypress that hides all completed tasks
   (same as `H` cycling to "hidden"), collapses every folder whose subtree
   has zero non-completed, non-deferred tasks (`open_count == 0`), and
