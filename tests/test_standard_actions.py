@@ -102,17 +102,23 @@ async def _select(pilot, tree: FlanTree, predicate) -> TreeNode[ViewNode]:
 
 
 @pytest.mark.parametrize(
-    ("key", "label"),
-    [("g", "Git"), ("v", "AI CLI"), ("E", "File explorer")],
+    ("key", "label", "actions"),
+    [
+        ("g", "Git", None),
+        ("v", "AI CLI", None),
+        ("E", "File explorer", None),
+        ("g", "Git", {"git": {"command": "   "}}),
+    ],
 )
 async def test_unconfigured_standard_action_shows_toast(
     key: str,
     label: str,
+    actions: dict | None,
     tmp_path: Path,
     isolated_flan_config: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_config(isolated_flan_config)
+    _write_config(isolated_flan_config, actions=actions)
     _project(tmp_path)
     notifications: list[str] = []
     original_notify = FlanApp.notify
@@ -131,6 +137,7 @@ async def test_unconfigured_standard_action_shows_toast(
         ):
             await pilot.press(key)
             await pilot.pause()
+            assert not isinstance(app.screen, AgentManagementModal)
 
     assert f"{label} not yet configured" in notifications
     mock_open.assert_not_called()
@@ -280,6 +287,52 @@ async def test_standard_action_does_not_fire_while_modal_open(
 
         mock_popen.assert_not_called()
         assert isinstance(app.screen, HelpModal)
+
+
+@pytest.mark.parametrize(
+    ("key", "selector"),
+    [
+        ("g", "#action-git-command"),
+        ("v", "#action-ai-command"),
+        ("E", "#action-explorer-command"),
+    ],
+)
+async def test_standard_keys_type_into_settings_inputs(
+    key: str,
+    selector: str,
+    tmp_path: Path,
+    isolated_flan_config: Path,
+) -> None:
+    _write_config(
+        isolated_flan_config,
+        actions={
+            name: {"command": "echo should-not-run", "terminal": False}
+            for name in ("git", "ai", "explorer")
+        },
+    )
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        command_input = app.screen.query_one(selector, Input)
+        command_input.focus()
+        await pilot.pause()
+
+        with (
+            patch("flan.app.open_terminal") as mock_open,
+            patch("flan.app.subprocess.Popen") as mock_popen,
+        ):
+            await pilot.press(key)
+            await pilot.pause()
+
+        assert command_input.value == key
+        mock_open.assert_not_called()
+        mock_popen.assert_not_called()
 
 
 async def test_manage_agents_moves_to_uppercase_a(

@@ -63,17 +63,49 @@ def test_get_actions_skips_invalid_entries(isolated_flan_config: Path) -> None:
                     "git": "not-a-dict",
                     "ai": {"command": ""},
                     "explorer": {"command": 42},
-                    "valid": {
-                        "command": " ok ",
-                        "terminal": "yes",
-                        "close_on_exit": "yes",
-                    },
                 }
             }
         ),
         encoding="utf-8",
     )
-    assert get_actions() == {"valid": ActionConfig(command="ok")}
+    assert get_actions() == {}
+
+
+def test_get_actions_defaults_invalid_option_types(
+    isolated_flan_config: Path,
+) -> None:
+    isolated_flan_config.write_text(
+        json.dumps(
+            {
+                "actions": {
+                    "git": {
+                        "command": " mygit ",
+                        "terminal": "yes",
+                        "close_on_exit": "yes",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert get_actions() == {"git": ActionConfig(command="mygit")}
+
+
+def test_get_actions_skips_unknown_names(isolated_flan_config: Path) -> None:
+    isolated_flan_config.write_text(
+        json.dumps(
+            {
+                "actions": {
+                    "Git": {"command": "case mismatch"},
+                    " git ": {"command": "whitespace mismatch"},
+                    "future": {"command": "unknown"},
+                    "ai": {"command": "vibe {id}"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert get_actions() == {"ai": ActionConfig(command="vibe {id}")}
 
 
 def test_get_actions_non_dict_value(isolated_flan_config: Path) -> None:
@@ -108,6 +140,19 @@ def test_set_actions_round_trip_preserves_other_keys(
 def test_set_actions_empty_removes_key(isolated_flan_config: Path) -> None:
     set_actions({"git": ActionConfig(command="mygit")})
     set_actions({})
+    saved = json.loads(isolated_flan_config.read_text())
+    assert "actions" not in saved
+    assert get_actions() == {}
+
+
+def test_set_actions_removes_unknown_names(isolated_flan_config: Path) -> None:
+    set_actions({"git": ActionConfig(command="mygit")})
+    set_actions(
+        {
+            "Git": ActionConfig(command="case mismatch"),
+            "future": ActionConfig(command="unknown"),
+        }
+    )
     saved = json.loads(isolated_flan_config.read_text())
     assert "actions" not in saved
     assert get_actions() == {}

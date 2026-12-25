@@ -1213,7 +1213,7 @@ SettingsModal { align: center middle; }
             )
             with Vertical(id="form"):
                 yield Label("Key", classes="section")
-                yield Input(placeholder="e.g. v or ctrl+x", id="form-key")
+                yield Input(placeholder="e.g. b or ctrl+x", id="form-key")
                 yield Label("Command", classes="section")
                 yield Input(
                     placeholder="e.g. vibe '/flan please pick up {id}'",
@@ -1370,12 +1370,7 @@ SettingsModal { align: center middle; }
             self._save_all()
 
     def _save_all(self) -> None:
-        known = {spec.name for spec in STANDARD_ACTIONS}
-        actions = {
-            name: action
-            for name, action in self._actions.items()
-            if name not in known
-        }
+        actions: dict[str, ActionConfig] = {}
         for spec in STANDARD_ACTIONS:
             command = self.query_one(
                 f"#action-{spec.name}-command", Input

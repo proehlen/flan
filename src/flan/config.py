@@ -82,6 +82,7 @@ STANDARD_ACTIONS = (
     ActionSpec("ai", "v", "AI CLI", "ai"),
     ActionSpec("explorer", "E", "File explorer", "explorer"),
 )
+_ACTION_NAMES = frozenset(spec.name for spec in STANDARD_ACTIONS)
 
 
 @dataclass
@@ -193,7 +194,7 @@ def get_actions() -> dict[str, ActionConfig]:
         return {}
     actions: dict[str, ActionConfig] = {}
     for name, entry in raw.items():
-        if not isinstance(name, str) or not name.strip():
+        if name not in _ACTION_NAMES:
             continue
         if not isinstance(entry, dict):
             continue
@@ -201,7 +202,7 @@ def get_actions() -> dict[str, ActionConfig]:
         if not isinstance(command, str) or not command.strip():
             continue
         terminal, close_on_exit = _parse_options(entry)
-        actions[name.strip()] = ActionConfig(
+        actions[name] = ActionConfig(
             command=command.strip(),
             terminal=terminal,
             close_on_exit=close_on_exit,
@@ -210,17 +211,19 @@ def get_actions() -> dict[str, ActionConfig]:
 
 
 def set_actions(actions: dict[str, ActionConfig]) -> None:
-    """Persist named actions, removing the config key when none remain."""
+    """Persist known actions, removing the config key when none remain."""
     cfg = load_config()
-    if actions:
-        cfg[ACTIONS_KEY] = {
-            name: {
-                "command": action.command,
-                "terminal": action.terminal,
-                "close_on_exit": action.close_on_exit,
-            }
-            for name, action in actions.items()
+    serialized = {
+        name: {
+            "command": action.command,
+            "terminal": action.terminal,
+            "close_on_exit": action.close_on_exit,
         }
+        for name, action in actions.items()
+        if name in _ACTION_NAMES
+    }
+    if serialized:
+        cfg[ACTIONS_KEY] = serialized
     else:
         cfg.pop(ACTIONS_KEY, None)
     save_config(cfg)
