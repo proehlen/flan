@@ -12,7 +12,9 @@ Known keys:
 
 - ``status_command`` (str) — per-folder status line command; see
   ``folderstatus.py``.
-- ``commands`` (list) — user-defined keybindings; see ``Command``.
+- ``actions`` (dict) — commands for standard keybindings; see
+  ``ActionConfig`` and ``STANDARD_ACTIONS``.
+- ``commands`` (list) — additional user-defined keybindings; see ``Command``.
 """
 
 from __future__ import annotations
@@ -65,6 +67,23 @@ def save_config(cfg: dict) -> None:
         fh.write("\n")
 
 
+@dataclass(frozen=True)
+class ActionSpec:
+    """A standard keybinding whose command comes from user config."""
+
+    name: str
+    key: str
+    label: str
+    action: str
+
+
+STANDARD_ACTIONS = (
+    ActionSpec("git", "g", "Git", "git"),
+    ActionSpec("ai", "v", "AI CLI", "ai"),
+    ActionSpec("explorer", "E", "File explorer", "explorer"),
+)
+
+
 @dataclass
 class Command:
     """A user-defined keybinding that runs a shell command.
@@ -88,7 +107,33 @@ class Command:
     close_on_exit: bool = False
 
 
+@dataclass
+class ActionConfig:
+    """Command configuration for one named standard action.
+
+    Standard actions have fixed keys and labels (see ``STANDARD_ACTIONS``),
+    so their config needs no ``key`` or ``description``. Command templates
+    support the same placeholders and execution options as ``Command``.
+    """
+
+    command: str
+    terminal: bool = True
+    close_on_exit: bool = False
+
+
+ACTIONS_KEY = "actions"
 COMMANDS_KEY = "commands"
+
+
+def _parse_options(entry: dict) -> tuple[bool, bool]:
+    """Return terminal and close-on-exit options with safe defaults."""
+    terminal = entry.get("terminal", True)
+    if not isinstance(terminal, bool):
+        terminal = True
+    close_on_exit = entry.get("close_on_exit", False)
+    if not isinstance(close_on_exit, bool):
+        close_on_exit = False
+    return terminal, close_on_exit
 
 
 def get_commands() -> list[Command]:
@@ -106,15 +151,10 @@ def get_commands() -> list[Command]:
             continue
         if not isinstance(command, str) or not command.strip():
             continue
-        terminal = entry.get("terminal", True)
-        if not isinstance(terminal, bool):
-            terminal = True
+        terminal, close_on_exit = _parse_options(entry)
         description = entry.get("description", "")
         if not isinstance(description, str):
             description = ""
-        close_on_exit = entry.get("close_on_exit", False)
-        if not isinstance(close_on_exit, bool):
-            close_on_exit = False
         commands.append(
             Command(
                 key=key.strip(),
@@ -143,6 +183,46 @@ def set_commands(commands: list[Command]) -> None:
         ]
     else:
         cfg.pop(COMMANDS_KEY, None)
+    save_config(cfg)
+
+
+def get_actions() -> dict[str, ActionConfig]:
+    """Parse named standard-action commands; invalid entries are skipped."""
+    raw = load_config().get(ACTIONS_KEY, {})
+    if not isinstance(raw, dict):
+        return {}
+    actions: dict[str, ActionConfig] = {}
+    for name, entry in raw.items():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(entry, dict):
+            continue
+        command = entry.get("command")
+        if not isinstance(command, str) or not command.strip():
+            continue
+        terminal, close_on_exit = _parse_options(entry)
+        actions[name.strip()] = ActionConfig(
+            command=command.strip(),
+            terminal=terminal,
+            close_on_exit=close_on_exit,
+        )
+    return actions
+
+
+def set_actions(actions: dict[str, ActionConfig]) -> None:
+    """Persist named actions, removing the config key when none remain."""
+    cfg = load_config()
+    if actions:
+        cfg[ACTIONS_KEY] = {
+            name: {
+                "command": action.command,
+                "terminal": action.terminal,
+                "close_on_exit": action.close_on_exit,
+            }
+            for name, action in actions.items()
+        }
+    else:
+        cfg.pop(ACTIONS_KEY, None)
     save_config(cfg)
 
 
