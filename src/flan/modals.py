@@ -347,6 +347,7 @@ TaskFormModal.wide #buttons Button {
                                 disabled=not bool(self._begin_date.strip()),
                             )
                         with Vertical():
+                            yield Label("Unit")
                             yield Select(
                                 [(u.value, u) for u in RecurrenceUnit],
                                 value=(
