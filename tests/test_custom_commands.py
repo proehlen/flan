@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Checkbox, Input, Static
+from textual.widgets import Checkbox, Input, Static, TabbedContent
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp, FlanTree
@@ -87,6 +87,23 @@ def _write_commands(config: Path, commands: list[dict]) -> None:
     config.write_text(
         json.dumps({"status_command": "", "commands": commands}), encoding="utf-8"
     )
+
+
+async def _activate_settings_tab(pilot, pane_id: str) -> None:
+    tabs = pilot.app.screen.query_one("#settings-tabs", TabbedContent)
+    await pilot.click(tabs.get_tab(pane_id))
+    await pilot.pause()
+    assert tabs.active == pane_id
+
+
+async def _click(pilot, selector: str) -> None:
+    """Scroll a visible Settings target into view, then click it."""
+    pilot.app.screen.query_one(selector).scroll_visible(
+        animate=False, immediate=True
+    )
+    await pilot.pause()
+    assert await pilot.click(selector), f"click did not land on {selector}"
+    await pilot.pause()
 
 
 def _project(tmp_path: Path) -> tuple[Node, Node, Task]:
@@ -422,7 +439,7 @@ async def test_shadowed_builtin_keys_notify_at_startup(
     async with app.run_test() as pilot:
         await pilot.pause(0.1)
 
-    expected = "Custom command keys override built-in bindings: j, o"
+    expected = "Custom command keys override built-in bindings: j, o, v"
     assert any(expected in message for message in notifications)
 
 
@@ -445,17 +462,15 @@ async def test_settings_dialog_adds_command(
         await pilot.pause()
         assert isinstance(app.screen, SettingsModal)
         modal = app.screen
+        await _activate_settings_tab(pilot, "commands-pane")
 
-        await pilot.click("#add")
-        await pilot.pause()
+        await _click(pilot, "#add")
         modal.query_one("#form-key", Input).value = "v"
         modal.query_one("#form-command", Input).value = "vibe pick up {id}"
         modal.query_one("#form-description", Input).value = "Vibe"
         modal.query_one("#form-close-on-exit", Checkbox).value = True
-        await pilot.click("#form-save")
-        await pilot.pause()
-        await pilot.click("#save")
-        await pilot.pause()
+        await _click(pilot, "#form-save")
+        await _click(pilot, "#save")
 
         saved = json.loads(isolated_flan_config.read_text())
         assert saved["commands"] == [
@@ -497,13 +512,12 @@ async def test_settings_dialog_rejects_duplicate_key(
         await pilot.pause()
         modal = app.screen
         assert isinstance(modal, SettingsModal)
+        await _activate_settings_tab(pilot, "commands-pane")
 
-        await pilot.click("#add")
-        await pilot.pause()
+        await _click(pilot, "#add")
         modal.query_one("#form-key", Input).value = "v"
         modal.query_one("#form-command", Input).value = "echo two"
-        await pilot.click("#form-save")
-        await pilot.pause()
+        await _click(pilot, "#form-save")
 
         # Still editing: the form stays open with the error, nothing added.
         assert modal.query_one("#form").display
@@ -511,8 +525,7 @@ async def test_settings_dialog_rejects_duplicate_key(
         assert "already assigned" in str(error.content)
         assert len(modal._commands) == 1
 
-        await pilot.click("#cancel")
-        await pilot.pause()
+        await _click(pilot, "#cancel")
 
 
 async def test_settings_dialog_deletes_command(
@@ -535,10 +548,9 @@ async def test_settings_dialog_deletes_command(
         await pilot.pause()
         modal = app.screen
         assert isinstance(modal, SettingsModal)
-        await pilot.click("#delete")
-        await pilot.pause()
-        await pilot.click("#save")
-        await pilot.pause()
+        await _activate_settings_tab(pilot, "commands-pane")
+        await _click(pilot, "#delete")
+        await _click(pilot, "#save")
 
         saved = json.loads(isolated_flan_config.read_text())
         assert "commands" not in saved
