@@ -302,6 +302,11 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - **Responsive layout:** in windows wider than 80 columns the detail pane
   sits beside the tree; at 80 columns or narrower it moves below the tree.
   The orientation switches live when the terminal is resized.
+- **Tabbed Settings dialog:** `S` opens a 96-column-wide dialog (capped at
+  95% of the screen on narrow terminals) with **Folder status**, **Standard
+  actions**, and **Custom commands** tabs. Each tab scrolls independently,
+  labels wrap to the pane width instead of overflowing, and the
+  Save/Reset/Cancel buttons remain visible below the tab content.
 - **Scrollable detail pane:** the detail pane is a `VerticalScroll` wrapping
   a `Static`, so long task descriptions scroll into view (mouse wheel or
   scrollbar) instead of truncating at the pane's height. The pane is not

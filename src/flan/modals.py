@@ -35,6 +35,8 @@ from textual.widgets import (
     OptionList,
     Select,
     Static,
+    TabbedContent,
+    TabPane,
     TextArea,
 )
 from textual.widgets.option_list import Option
@@ -1065,17 +1067,36 @@ class SettingsResult:
 class SettingsModal(ModalScreen[SettingsResult | None]):
     """User-level settings for status, standard actions, and custom keys.
 
-    Standard actions have fixed keys and labels; each has a command input
-    and execution checkboxes. The custom commands section lists additional
-    keybindings with Add / Edit / Delete buttons and an inline form.
-    Returns a SettingsResult on save, or None on cancel. Enter in the
-    status or a standard-action command input saves everything; Escape cancels.
+    Three independently scrollable tabs separate folder status, standard
+    actions, and custom commands; the button row stays outside the tabs.
+    Standard actions have fixed keys and labels, while custom commands have
+    Add / Edit / Delete buttons and an inline form. Returns a SettingsResult
+    on save, or None on cancel. Enter in the status or a standard-action
+    command input saves everything; Escape cancels.
     """
 
     CSS = DIALOG_CSS + """
 SettingsModal { align: center middle; }
-#dialog {
-    overflow-y: auto;
+SettingsModal #dialog {
+    width: 96;
+    max-width: 95%;
+    height: 80%;
+    overflow: hidden;
+}
+#settings-tabs {
+    height: 1fr;
+}
+#settings-tabs ContentSwitcher,
+#settings-tabs TabPane {
+    height: 1fr;
+}
+.settings-pane {
+    height: 1fr;
+    padding-top: 1;
+}
+.settings-pane Label {
+    width: 100%;
+    height: auto;
 }
 #hint, #actions-hint, #commands-hint {
     color: $text-muted;
@@ -1160,83 +1181,111 @@ SettingsModal { align: center middle; }
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label("Settings", id="title")
-            yield Label("Folder status command", classes="section")
-            yield Input(value=self._current_command, id="command")
-            yield Label(
-                "Run in each real folder's directory; {path} expands to the "
-                "folder path. The first output line shows in the tree, the "
-                "full output in the detail panel. Empty disables folder "
-                "statuses. Stored in your user config, never in flan.toml.",
-                id="hint",
-            )
-            yield Label(f"Default: {DEFAULT_STATUS_COMMAND}", id="default-command")
-            yield Label("Standard actions", classes="section")
-            yield Label(
-                "Fixed keys with user-configured commands. Placeholders {id}, "
-                "{short_id}, {path} and {label} expand like custom commands; "
-                "an empty command leaves the action unconfigured.",
-                id="actions-hint",
-            )
-            for spec in STANDARD_ACTIONS:
-                action = self._actions.get(spec.name)
-                yield Label(f"{spec.key} — {spec.label}", classes="action-label")
-                with Horizontal(classes="action-row"):
-                    yield Input(
-                        value=action.command if action else "",
-                        placeholder="Command template (empty = not configured)",
-                        id=f"action-{spec.name}-command",
-                    )
-                    yield Checkbox(
-                        "Terminal",
-                        value=action.terminal if action else True,
-                        id=f"action-{spec.name}-terminal",
-                    )
-                    yield Checkbox(
-                        "Close on exit",
-                        value=action.close_on_exit if action else False,
-                        id=f"action-{spec.name}-close",
-                    )
-            yield Label("Custom commands", classes="section")
-            yield OptionList(id="commands", markup=False)
-            with Horizontal(id="cmd-buttons"):
-                yield Button("Add", id="add")
-                yield Button("Edit", id="edit")
-                yield Button("Delete", id="delete")
-            yield Label("", id="cmd-error")
-            yield Label(
-                "Each entry runs on a keypress; {id}, {short_id}, {path} and "
-                "{label} expand to the selected item, shell-quoted (do not add "
-                "your own quotes around them). {path} is the nearest real "
-                "folder, like the o key. Custom keys override built-in "
-                "bindings. Stored in your user config, never in flan.toml.",
-                id="commands-hint",
-            )
-            with Vertical(id="form"):
-                yield Label("Key", classes="section")
-                yield Input(placeholder="e.g. b or ctrl+x", id="form-key")
-                yield Label("Command", classes="section")
-                yield Input(
-                    placeholder="e.g. vibe '/flan please pick up {id}'",
-                    id="form-command",
-                )
-                yield Label("Description (shown in help)", classes="section")
-                yield Input(
-                    placeholder="e.g. Pick up task in Vibe", id="form-description"
-                )
-                yield Checkbox(
-                    "Open in a terminal and run the command inside",
-                    value=True,
-                    id="form-terminal",
-                )
-                yield Checkbox(
-                    "Close the terminal when the command finishes",
-                    value=False,
-                    id="form-close-on-exit",
-                )
-                yield Label("", id="form-error")
-                with Horizontal(id="form-buttons"):
-                    yield Button("Save entry", variant="primary", id="form-save")
-                    yield Button("Cancel entry", id="form-cancel")
+            with TabbedContent(initial="status-pane", id="settings-tabs"):
+                with TabPane("Folder status", id="status-pane"):
+                    with VerticalScroll(classes="settings-pane"):
+                        yield Label("Folder status command", classes="section")
+                        yield Input(value=self._current_command, id="command")
+                        yield Label(
+                            "Run in each real folder's directory; {path} expands "
+                            "to the folder path. The first output line shows in "
+                            "the tree, the full output in the detail panel. Empty "
+                            "disables folder statuses. Stored in your user config, "
+                            "never in flan.toml.",
+                            id="hint",
+                        )
+                        yield Label(
+                            f"Default: {DEFAULT_STATUS_COMMAND}",
+                            id="default-command",
+                        )
+                with TabPane("Standard actions", id="actions-pane"):
+                    with VerticalScroll(classes="settings-pane"):
+                        yield Label(
+                            "Fixed keys with user-configured commands. Placeholders "
+                            "{id}, {short_id}, {path} and {label} expand like custom "
+                            "commands; an empty command leaves the action "
+                            "unconfigured.",
+                            id="actions-hint",
+                        )
+                        for spec in STANDARD_ACTIONS:
+                            action = self._actions.get(spec.name)
+                            yield Label(
+                                f"{spec.key} — {spec.label}", classes="action-label"
+                            )
+                            with Horizontal(classes="action-row"):
+                                yield Input(
+                                    value=action.command if action else "",
+                                    placeholder=(
+                                        "Command template (empty = not configured)"
+                                    ),
+                                    id=f"action-{spec.name}-command",
+                                )
+                                yield Checkbox(
+                                    "Terminal",
+                                    value=action.terminal if action else True,
+                                    id=f"action-{spec.name}-terminal",
+                                )
+                                yield Checkbox(
+                                    "Close on exit",
+                                    value=(
+                                        action.close_on_exit if action else False
+                                    ),
+                                    id=f"action-{spec.name}-close",
+                                )
+                with TabPane("Custom commands", id="commands-pane"):
+                    with VerticalScroll(classes="settings-pane"):
+                        yield OptionList(id="commands", markup=False)
+                        with Horizontal(id="cmd-buttons"):
+                            yield Button("Add", id="add")
+                            yield Button("Edit", id="edit")
+                            yield Button("Delete", id="delete")
+                        yield Label("", id="cmd-error")
+                        yield Label(
+                            "Each entry runs on a keypress; {id}, {short_id}, "
+                            "{path} and {label} expand to the selected item, "
+                            "shell-quoted (do not add your own quotes around them). "
+                            "{path} is the nearest real folder, like the o key. "
+                            "Custom keys override built-in bindings. Stored in your "
+                            "user config, never in flan.toml.",
+                            id="commands-hint",
+                        )
+                        with Vertical(id="form"):
+                            yield Label("Key", classes="section")
+                            yield Input(
+                                placeholder="e.g. b or ctrl+x", id="form-key"
+                            )
+                            yield Label("Command", classes="section")
+                            yield Input(
+                                placeholder=(
+                                    "e.g. vibe '/flan please pick up {id}'"
+                                ),
+                                id="form-command",
+                            )
+                            yield Label(
+                                "Description (shown in help)", classes="section"
+                            )
+                            yield Input(
+                                placeholder="e.g. Pick up task in Vibe",
+                                id="form-description",
+                            )
+                            yield Checkbox(
+                                "Open in a terminal and run the command inside",
+                                value=True,
+                                id="form-terminal",
+                            )
+                            yield Checkbox(
+                                "Close the terminal when the command finishes",
+                                value=False,
+                                id="form-close-on-exit",
+                            )
+                            yield Label("", id="form-error")
+                            with Horizontal(id="form-buttons"):
+                                yield Button(
+                                    "Save entry", variant="primary", id="form-save"
+                                )
+                                yield Button(
+                                    "Cancel entry", id="form-cancel"
+                                )
             with Horizontal(id="buttons"):
                 yield Button("Save", variant="primary", id="save")
                 yield Button("Reset to default", id="reset")

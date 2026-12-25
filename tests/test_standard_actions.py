@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Checkbox, Input, Static
+from textual.widgets import Checkbox, Input, Static, TabbedContent
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp, FlanTree
@@ -59,13 +59,20 @@ def _write_config(
     path.write_text(json.dumps(config), encoding="utf-8")
 
 
+async def _activate_settings_tab(pilot, pane_id: str) -> None:
+    tabs = pilot.app.screen.query_one("#settings-tabs", TabbedContent)
+    await pilot.click(tabs.get_tab(pane_id))
+    await pilot.pause()
+    assert tabs.active == pane_id
+
+
 async def _click(pilot, selector: str) -> None:
-    """Scroll a Settings target into view, then click it."""
+    """Scroll a visible Settings target into view, then click it."""
     pilot.app.screen.query_one(selector).scroll_visible(
         animate=False, immediate=True
     )
     await pilot.pause()
-    await pilot.click(selector)
+    assert await pilot.click(selector), f"click did not land on {selector}"
     await pilot.pause()
 
 
@@ -319,6 +326,7 @@ async def test_standard_keys_type_into_settings_inputs(
         await pilot.press("S")
         await pilot.pause()
         assert isinstance(app.screen, SettingsModal)
+        await _activate_settings_tab(pilot, "actions-pane")
         command_input = app.screen.query_one(selector, Input)
         command_input.focus()
         await pilot.pause()
@@ -369,6 +377,7 @@ async def test_settings_saves_standard_actions_and_applies_immediately(
         await pilot.pause()
         assert isinstance(app.screen, SettingsModal)
         modal = app.screen
+        await _activate_settings_tab(pilot, "actions-pane")
 
         modal.query_one("#action-git-command", Input).value = "mygit"
         modal.query_one("#action-git-close", Checkbox).value = True
@@ -430,6 +439,7 @@ async def test_removing_custom_override_reveals_standard_action(
         await pilot.press("S")
         await pilot.pause()
         assert isinstance(app.screen, SettingsModal)
+        await _activate_settings_tab(pilot, "commands-pane")
         await _click(pilot, "#delete")
         await _click(pilot, "#save")
 
@@ -460,6 +470,7 @@ async def test_settings_blank_command_removes_standard_action(
         await pilot.press("S")
         await pilot.pause()
         assert isinstance(app.screen, SettingsModal)
+        await _activate_settings_tab(pilot, "actions-pane")
         app.screen.query_one("#action-git-command", Input).value = ""
         await _click(pilot, "#save")
 
