@@ -45,7 +45,7 @@ from textual.widgets.option_list import Option
 
 from flan.config import ActionConfig, STANDARD_ACTIONS, Command
 from flan.folderstatus import DEFAULT_STATUS_COMMAND
-from flan.model import Agent, Task, TaskStatus
+from flan.model import Agent, RecurrenceUnit, Task, TaskStatus
 
 DIALOG_CSS = """
 #dialog {
@@ -135,6 +135,8 @@ class TaskFormResult:
     status: TaskStatus
     assignee: str | None
     session_id: str | None
+    recurrence_interval: int | None
+    recurrence_unit: RecurrenceUnit | None
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
@@ -202,11 +204,26 @@ TaskFormModal { align: center middle; }
 #status-assignee-row Select {
     width: 100%;
 }
+#recurrence-row {
+    height: auto;
+    layout: horizontal;
+}
+#recurrence-row > Vertical:first-child {
+    width: 1fr;
+    height: auto;
+}
+#recurrence-row > Vertical:last-child {
+    width: 2fr;
+    height: auto;
+}
+#recurrence-row Input, #recurrence-row Select {
+    width: 100%;
+}
 /* Two-column layout: label + expanding description on the left, every
    other field and the buttons stacked one per row on the right. */
 TaskFormModal.wide #dialog {
     width: 90%;
-    height: 80%;
+    height: 90%;
 }
 TaskFormModal.wide #body {
     layout: horizontal;
@@ -257,6 +274,8 @@ TaskFormModal.wide #buttons Button {
         status: TaskStatus = TaskStatus.NEW,
         assignee: str | None = None,
         session_id: str = "",
+        recurrence_interval: int | None = None,
+        recurrence_unit: RecurrenceUnit | None = None,
         agents: list[Agent] | None = None,
     ) -> None:
         super().__init__()
@@ -268,6 +287,8 @@ TaskFormModal.wide #buttons Button {
         self._status = status
         self._assignee = assignee
         self._session_id = session_id
+        self._recurrence_interval = recurrence_interval
+        self._recurrence_unit = recurrence_unit
         self._agents = agents or []
 
     def compose(self) -> ComposeResult:
@@ -312,6 +333,31 @@ TaskFormModal.wide #buttons Button {
                                 placeholder="YYYY-MM-DD (optional)",
                                 id="target-date",
                             )
+                    with Horizontal(id="recurrence-row"):
+                        with Vertical():
+                            yield Label("Repeat every")
+                            yield Input(
+                                value=(
+                                    str(self._recurrence_interval)
+                                    if self._recurrence_interval is not None
+                                    else ""
+                                ),
+                                placeholder="e.g. 1",
+                                id="recurrence-interval",
+                                disabled=not bool(self._begin_date.strip()),
+                            )
+                        with Vertical():
+                            yield Label("Unit")
+                            yield Select(
+                                [(u.value, u) for u in RecurrenceUnit],
+                                value=(
+                                    self._recurrence_unit
+                                    if self._recurrence_unit is not None
+                                    else RecurrenceUnit.WEEKS
+                                ),
+                                id="recurrence-unit",
+                                disabled=not bool(self._begin_date.strip()),
+                            )
                     with Horizontal(id="status-assignee-row"):
                         with Vertical():
                             yield Label("Status")
@@ -340,6 +386,16 @@ TaskFormModal.wide #buttons Button {
 
     def on_mount(self) -> None:
         self.query_one("#label", Input).focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        """Enable/disable recurrence fields based on begin date presence."""
+        if event.input.id == "begin-date":
+            has_begin = bool(event.value.strip())
+            self.query_one("#recurrence-interval", Input).disabled = not has_begin
+            self.query_one("#recurrence-unit", Select).disabled = not has_begin
+            if not has_begin:
+                # Clear recurrence values when begin date is removed
+                self.query_one("#recurrence-interval", Input).value = ""
 
     def on_resize(self, event: events.Resize) -> None:
         # Switch between the single-column and two-column layouts live,
@@ -384,10 +440,27 @@ TaskFormModal.wide #buttons Button {
             None if raw_assignee == self._UNASSIGNED else str(raw_assignee)
         )
         session_id = self.query_one("#session-id", Input).value.strip() or None
+
+        # Parse recurrence fields (only if begin_date is set)
+        recurrence_interval: int | None = None
+        recurrence_unit: RecurrenceUnit | None = None
+        if begin_date is not None:
+            raw_interval = self.query_one("#recurrence-interval", Input).value.strip()
+            if raw_interval:
+                try:
+                    recurrence_interval = int(raw_interval)
+                    if recurrence_interval < 1:
+                        error.update("Recurrence interval must be at least 1")
+                        return
+                    recurrence_unit = self.query_one("#recurrence-unit", Select).value
+                except ValueError:
+                    error.update("Recurrence interval must be a number")
+                    return
+
         self.dismiss(
             TaskFormResult(
                 label, description, begin_date, target_date, status, assignee,
-                session_id,
+                session_id, recurrence_interval, recurrence_unit,
             )
         )
 

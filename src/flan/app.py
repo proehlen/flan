@@ -145,6 +145,7 @@ from flan.model import (
     Node,
     NodeKind,
     NodeState,
+    RecurrenceUnit,
     Source,
     Task,
     TaskStatus,
@@ -179,8 +180,10 @@ from flan.operations import (
     attach_directory,
     create_file,
     delete_node,
+    delete_successor,
     delete_task,
     dissolve_node,
+    is_recurrence_modified,
     merge_back,
     move_node,
     move_task,
@@ -192,6 +195,7 @@ from flan.operations import (
     set_dependencies,
     set_task_assignee,
     set_task_status,
+    spawn_recurrence,
     split,
     update_task,
 )
@@ -1377,9 +1381,13 @@ class FlanApp(App):
                     target_date=result.target_date,
                     assignee=result.assignee,
                     session_id=result.session_id,
+                    recurrence_interval=result.recurrence_interval,
+                    recurrence_unit=result.recurrence_unit,
                 )
                 if result.status != TaskStatus.NEW:
                     task = set_task_status(fresh, task.id, result.status)
+                    if result.status == TaskStatus.COMPLETE:
+                        spawn_recurrence(fresh, task.id)
                 verb = "Added"
             else:
                 task = update_task(
@@ -1391,9 +1399,14 @@ class FlanApp(App):
                     target_date=result.target_date,
                     assignee=result.assignee,
                     session_id=result.session_id,
+                    recurrence_interval=result.recurrence_interval,
+                    recurrence_unit=result.recurrence_unit,
                 )
                 if result.status != task.status:
+                    previous_status = task.status
                     task = set_task_status(fresh, task_id, result.status)
+                    if result.status == TaskStatus.COMPLETE:
+                        spawn_recurrence(fresh, task_id)
                 verb = "Updated"
         except (OperationError, ValidationError) as error:
             self._show_error("Save failed", str(error))
@@ -1516,6 +1529,8 @@ class FlanApp(App):
                     status=task.status,
                     assignee=task.assignee,
                     session_id=task.session_id or "",
+                    recurrence_interval=task.recurrence_interval,
+                    recurrence_unit=task.recurrence_unit,
                     agents=list(view.flan_file.agents.values()),
                 ),
                 lambda result: self._on_task_form(
@@ -1875,13 +1890,82 @@ class FlanApp(App):
         fresh = self._check_freshness(flan_file, [view.task.id])
         if fresh is None:
             return
+
+        # Recurrence guard: cycling back from COMPLETE
+        if current == TaskStatus.COMPLETE and nxt != TaskStatus.COMPLETE:
+            task = fresh.tasks.get(view.task.id)
+            if task is not None and task.recurrence_spawned_id is not None:
+                # Refuse if successor has been modified
+                if is_recurrence_modified(fresh, view.task.id):
+                    successor = fresh.tasks.get(task.recurrence_spawned_id)
+                    s_label = successor.label if successor else "?"
+                    s_id = task.recurrence_spawned_id[:8]
+                    self._show_error(
+                        "Cannot cycle back",
+                        f"The successor task '{s_label}' ({s_id}) has been "
+                        f"modified. Delete it manually first, then cycle back.",
+                    )
+                    return
+                # Confirm before deleting unmodified successor
+                successor = fresh.tasks.get(task.recurrence_spawned_id)
+                s_label = successor.label if successor else "?"
+                s_id = task.recurrence_spawned_id[:8]
+                self.push_screen(
+                    ConfirmModal(
+                        "Delete successor task?",
+                        f"Cycling back will delete the successor task "
+                        f"'{s_label}' ({s_id}) and clear the recurrence link.\n\n"
+                        f"Continue?",
+                        confirm_label="Delete & cycle back",
+                    ),
+                    lambda confirmed: self._on_cycle_back_confirmed(
+                        confirmed, fresh, view.task.id, nxt
+                    ),
+                )
+                return
+
+        self._apply_status_change(fresh, view.task.id, nxt)
+
+    def _on_cycle_back_confirmed(
+        self,
+        confirmed: bool,
+        flan_file: FlanFile,
+        task_id: str,
+        nxt: TaskStatus,
+    ) -> None:
+        """Handle the confirmation result for cycling back from complete."""
+        if not confirmed:
+            return
+        fresh = self._check_freshness(flan_file, [task_id])
+        if fresh is None:
+            return
         try:
-            task = set_task_status(fresh, view.task.id, nxt)
+            delete_successor(fresh, task_id)
+        except (OperationError, ValidationError) as error:
+            self._show_error("Failed to delete successor", str(error))
+            return
+        self._apply_status_change(fresh, task_id, nxt)
+
+    def _apply_status_change(
+        self,
+        flan_file: FlanFile,
+        task_id: str,
+        nxt: TaskStatus,
+    ) -> None:
+        """Apply a status change, spawning recurrence if transitioning to complete."""
+        try:
+            task = set_task_status(flan_file, task_id, nxt)
+            spawned = None
+            if nxt == TaskStatus.COMPLETE:
+                spawned = spawn_recurrence(flan_file, task_id)
         except (OperationError, ValidationError) as error:
             self._show_error("Status change failed", str(error))
             return
-        self._save_and_track(fresh)
-        self._notify_saved(fresh, f"'{task.label}' ({task.id[:8]}) → {nxt.value}")
+        self._save_and_track(flan_file)
+        msg = f"'{task.label}' ({task.id[:8]}) → {nxt.value}"
+        if spawned is not None:
+            msg += f" — spawned '{spawned.label}' ({spawned.id[:8]})"
+        self._notify_saved(flan_file, msg)
         self._reload(focus_id=task.id)
 
     # ------------------------------------------------------------------
