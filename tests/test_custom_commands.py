@@ -422,7 +422,7 @@ async def test_shadowed_builtin_keys_notify_at_startup(
     async with app.run_test() as pilot:
         await pilot.pause(0.1)
 
-    expected = "Custom command keys override built-in bindings: j, o"
+    expected = "Custom command keys override built-in bindings: j, o, v"
     assert any(expected in message for message in notifications)
 
 

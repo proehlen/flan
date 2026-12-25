@@ -20,8 +20,10 @@ Key bindings (press ? in the TUI for a full help dialog):
 - t: attach directory to a virtual folder      c: cycle task status
 - y: copy the selected item's full ID to the clipboard
 - o: open a terminal in the nearest real folder's directory (walks up the tree)
-- R: refresh folder status lines   S: settings (folder status command)
-- Custom command keys: user-defined keybindings from the user-level config
+- g: git tool          v: AI CLI          E: file explorer
+  (standard actions with user-configured commands; unconfigured actions show
+  a toast). R: refresh folder status lines; S: settings
+- Custom command keys: additional user-defined keybindings from the user-level config
   (~/.config/flan/config.json, "commands" list — see config.py). Each runs a
   shell command template with {id}/{short_id}/{path}/{label} placeholders
   against the selected item, either inside a new terminal in {path} or
@@ -31,7 +33,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - z: focus mode (hide completed, collapse empty folders, expand active ones)
 - i: create a first flan file (only offered when no file is found)
 - [: cycle assignee backward   ]: cycle assignee forward
-- g: manage agents (add, rename, delete)
+- A: manage agents (add, rename, delete)
 
 Cut/paste moves tasks and folders within or across files. Cross-file moves
 go through boundary validation (dependency edges) and path recomputation
@@ -117,7 +119,15 @@ from textual.screen import ModalScreen
 from textual.widgets import Footer, Static, Tree
 from textual.widgets._tree import TreeNode
 
-from flan.config import Command, expand_command, get_commands, set_commands
+from flan.config import (
+    ActionConfig,
+    STANDARD_ACTIONS,
+    Command,
+    expand_command,
+    get_actions,
+    get_commands,
+    set_commands,
+)
 from flan.discovery import DiscoveryError, discover, match_node
 from flan.folderstatus import (
     FolderStatus,
@@ -428,6 +438,10 @@ class FlanApp(App):
     """
 
     BINDINGS = [
+        *[
+            Binding(spec.key, spec.action, spec.label, show=False)
+            for spec in STANDARD_ACTIONS
+        ],
         Binding("q", "quit", "Quit"),
         Binding("question_mark", "help", "Help"),
         Binding("a", "add_task", "Add task", show=False),
@@ -452,7 +466,7 @@ class FlanApp(App):
         Binding("S", "settings", "Settings", show=False),
         Binding("left_square_bracket", "assignee_prev", "Assignee prev", show=False),
         Binding("right_square_bracket", "assignee_next", "Assignee next", show=False),
-        Binding("g", "manage_agents", "Agents", show=False),
+        Binding("A", "manage_agents", "Agents", show=False),
         Binding("K", "move_task_up", "Move task up", show=False),
         Binding("J", "move_task_down", "Move task down", show=False),
     ]
@@ -499,7 +513,8 @@ class FlanApp(App):
         # Timestamp of the last pass that spawned workers; the automatic
         # window-refocus hook debounces against it (manual R never does).
         self._last_status_schedule: float = 0.0
-        # User-defined command keybindings (user-level config; see config.py).
+        # Standard action commands and additional user-defined keybindings.
+        self._actions: dict[str, ActionConfig] = {}
         self._custom_commands: list[Command] = []
 
     def compose(self) -> ComposeResult:
@@ -513,6 +528,7 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
+        self._actions = get_actions()
         self._register_custom_commands()
         self._bootstrap()
         self.set_interval(POLL_INTERVAL, self._poll_external_changes)
@@ -1961,7 +1977,7 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def action_manage_agents(self) -> None:
-        """Open the agent management modal (key: g).
+        """Open the agent management modal (key: A).
 
         The modal edits an in-memory copy of the current file's agent
         list. On close, the result is diffed against the original and
@@ -2166,8 +2182,35 @@ class FlanApp(App):
             self.notify(f"Failed to open terminal: {e}", severity="error")
 
     # ------------------------------------------------------------------
-    # Custom command keybindings (user config)
+    # Standard and custom command keybindings (user config)
     # ------------------------------------------------------------------
+
+    def action_git(self) -> None:
+        """Run the configured Git command (key: g)."""
+        self._run_standard_action("git")
+
+    def action_ai(self) -> None:
+        """Run the configured AI CLI command (key: v)."""
+        self._run_standard_action("ai")
+
+    def action_explorer(self) -> None:
+        """Run the configured file explorer command (key: E)."""
+        self._run_standard_action("explorer")
+
+    def _run_standard_action(self, name: str) -> None:
+        """Run a named standard action, or explain that it is unconfigured."""
+        if isinstance(self.screen, ModalScreen):
+            return
+        spec = next(spec for spec in STANDARD_ACTIONS if spec.name == name)
+        action = self._actions.get(name)
+        if action is None:
+            self.notify(f"{spec.label} not yet configured", severity="warning")
+            return
+        self._run_command(
+            action.command,
+            terminal=action.terminal,
+            close_on_exit=action.close_on_exit,
+        )
 
     def _builtin_keys(self) -> set[str]:
         """All keys bound by built-in bindings (app and tree, inherited)."""
@@ -2241,17 +2284,33 @@ class FlanApp(App):
         return super().check_action(action, parameters)
 
     def action_run_custom_command(self, index: int) -> None:
-        """Run a user-configured command keybinding (see config.py).
-
-        Placeholders in the command template expand against the selected
-        item: {id}, {short_id}, {label}, and {path} — the nearest ancestor
-        folder with a filesystem path, the same resolution "o" uses.
-        """
+        """Run an additional user-defined command keybinding."""
         if isinstance(self.screen, ModalScreen):
             return
         if not 0 <= index < len(self._custom_commands):
             return
         command = self._custom_commands[index]
+        self._run_command(
+            command.command,
+            terminal=command.terminal,
+            close_on_exit=command.close_on_exit,
+            description=command.description,
+        )
+
+    def _run_command(
+        self,
+        template: str,
+        *,
+        terminal: bool,
+        close_on_exit: bool,
+        description: str = "",
+    ) -> None:
+        """Expand and run a command against the selected item.
+
+        ``{id}``, ``{short_id}``, ``{label}``, and ``{path}`` expand against
+        the selection; ``{path}`` is the nearest ancestor folder with a
+        filesystem path, using the same resolution as the ``o`` key.
+        """
         view = self._selected()
         if view is None:
             self.notify("Select an item to run the command on", severity="warning")
@@ -2267,13 +2326,13 @@ class FlanApp(App):
             )
             return
         expanded = expand_command(
-            command.command,
+            template,
             item_id=view.id,
             short_id=view.short_id,
             path=str(path),
             label=view.label,
         )
-        if command.terminal:
+        if terminal:
             if not path.is_dir():
                 self.notify(
                     f"Cannot open terminal: directory does not exist: {path}",
@@ -2282,7 +2341,7 @@ class FlanApp(App):
                 return
             try:
                 terminal_name = open_terminal(
-                    path, command=expanded, close_on_exit=command.close_on_exit
+                    path, command=expanded, close_on_exit=close_on_exit
                 )
                 self.notify(f"Opened {terminal_name} in {path}", timeout=3)
             except TerminalNotFoundError as e:
@@ -2292,9 +2351,7 @@ class FlanApp(App):
         else:
             try:
                 subprocess.Popen(expanded, shell=True, cwd=str(path))
-                self.notify(
-                    f"Running: {command.description or expanded}", timeout=3
-                )
+                self.notify(f"Running: {description or expanded}", timeout=3)
             except OSError as e:
                 self.notify(f"Failed to run command: {e}", severity="error")
 
