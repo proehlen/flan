@@ -208,8 +208,12 @@ TaskFormModal { align: center middle; }
     height: auto;
     layout: horizontal;
 }
-#recurrence-row > Vertical {
+#recurrence-row > Vertical:first-child {
     width: 1fr;
+    height: auto;
+}
+#recurrence-row > Vertical:last-child {
+    width: 2fr;
     height: auto;
 }
 #recurrence-row Input, #recurrence-row Select {
@@ -219,7 +223,7 @@ TaskFormModal { align: center middle; }
    other field and the buttons stacked one per row on the right. */
 TaskFormModal.wide #dialog {
     width: 90%;
-    height: 80%;
+    height: 90%;
 }
 TaskFormModal.wide #body {
     layout: horizontal;
@@ -237,9 +241,6 @@ TaskFormModal.wide #description {
     height: 1fr;
 }
 TaskFormModal.wide #dates-row {
-    layout: vertical;
-}
-TaskFormModal.wide #recurrence-row {
     layout: vertical;
 }
 TaskFormModal.wide #status-assignee-row {
@@ -346,7 +347,6 @@ TaskFormModal.wide #buttons Button {
                                 disabled=not bool(self._begin_date.strip()),
                             )
                         with Vertical():
-                            yield Label("Unit")
                             yield Select(
                                 [(u.value, u) for u in RecurrenceUnit],
                                 value=(
