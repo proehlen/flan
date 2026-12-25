@@ -7,11 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from textual.widgets import Checkbox, Input, Static
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp, FlanTree
 from flan.model import FlanFile, Node, NodeKind, Source, Task, save
-from flan.modals import AgentManagementModal, HelpModal
+from flan.modals import AgentManagementModal, HelpModal, SettingsModal
 from flan.view import ViewNode
 
 
@@ -56,6 +57,16 @@ def _write_config(
     if commands is not None:
         config["commands"] = commands
     path.write_text(json.dumps(config), encoding="utf-8")
+
+
+async def _click(pilot, selector: str) -> None:
+    """Scroll a Settings target into view, then click it."""
+    pilot.app.screen.query_one(selector).scroll_visible(
+        animate=False, immediate=True
+    )
+    await pilot.pause()
+    await pilot.click(selector)
+    await pilot.pause()
 
 
 def _project(tmp_path: Path) -> tuple[Node, Node, Task]:
@@ -287,3 +298,155 @@ async def test_manage_agents_moves_to_uppercase_a(
         await pilot.press("A")
         await pilot.pause()
         assert isinstance(app.screen, AgentManagementModal)
+
+
+async def test_settings_saves_standard_actions_and_applies_immediately(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    _write_config(
+        isolated_flan_config,
+        commands=[{"key": "x", "command": "echo custom", "terminal": False}],
+    )
+    _, _, task = _project(tmp_path)
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        modal = app.screen
+
+        modal.query_one("#action-git-command", Input).value = "mygit"
+        modal.query_one("#action-git-close", Checkbox).value = True
+        modal.query_one("#action-ai-command", Input).value = (
+            "vibe '/flan please pick up {id}'"
+        )
+        modal.query_one("#action-ai-close", Checkbox).value = True
+        modal.query_one("#action-explorer-command", Input).value = "yazi {path}"
+        await _click(pilot, "#save")
+
+        saved = json.loads(isolated_flan_config.read_text())
+        assert saved["actions"] == {
+            "git": {
+                "command": "mygit",
+                "terminal": True,
+                "close_on_exit": True,
+            },
+            "ai": {
+                "command": "vibe '/flan please pick up {id}'",
+                "terminal": True,
+                "close_on_exit": True,
+            },
+            "explorer": {
+                "command": "yazi {path}",
+                "terminal": True,
+                "close_on_exit": False,
+            },
+        }
+        assert saved["commands"][0]["command"] == "echo custom"
+        assert app._actions["ai"].close_on_exit is True
+
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda view: view.is_task)
+        with patch("flan.app.open_terminal") as mock_open:
+            await pilot.press("v")
+            await pilot.pause()
+
+    mock_open.assert_called_once()
+    assert mock_open.call_args.kwargs["command"] == (
+        f"vibe '/flan please pick up {task.id}'"
+    )
+    assert mock_open.call_args.kwargs["close_on_exit"] is True
+
+
+async def test_removing_custom_override_reveals_standard_action(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    _write_config(
+        isolated_flan_config,
+        actions={"git": {"command": "echo standard", "terminal": False}},
+        commands=[{"key": "g", "command": "echo custom", "terminal": False}],
+    )
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        await _click(pilot, "#delete")
+        await _click(pilot, "#save")
+
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.press("g")
+            await pilot.pause()
+
+    mock_popen.assert_called_once()
+    assert mock_popen.call_args.args[0] == "echo standard"
+
+
+async def test_settings_blank_command_removes_standard_action(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "git": {"command": "mygit"},
+            "ai": {"command": "vibe {id}"},
+        },
+    )
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        app.screen.query_one("#action-git-command", Input).value = ""
+        await _click(pilot, "#save")
+
+    saved = json.loads(isolated_flan_config.read_text())
+    assert set(saved["actions"]) == {"ai"}
+    assert set(app._actions) == {"ai"}
+
+
+async def test_help_lists_standard_actions_and_new_agents_key(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    _write_config(isolated_flan_config)
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        contents = [str(static.content) for static in app.screen.query(Static)]
+
+    assert any(
+        "[bold $primary]g[/bold $primary]  Git command" in content
+        for content in contents
+    ), contents
+    assert any(
+        "[bold $primary]v[/bold $primary]  AI CLI command" in content
+        for content in contents
+    )
+    assert any(
+        "[bold $primary]E[/bold $primary]  File explorer command" in content
+        for content in contents
+    )
+    assert any(
+        "[bold $primary]A[/bold $primary]  Manage agents" in content
+        for content in contents
+    )
+    assert not any(
+        "[bold $primary]g[/bold $primary]  Manage agents" in content
+        for content in contents
+    )

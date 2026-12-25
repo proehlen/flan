@@ -8,8 +8,8 @@ Provides the input dialogs used by the TUI editing actions:
 - DependencyPickerModal: fuzzy picker over same-file task labels.
 - DirectoryPickerModal: navigable mini file explorer for choosing a directory.
 - AgentManagementModal: add / rename / delete agents in the master list.
-- SettingsModal: user-level settings (folder status command + custom
-  command keybindings).
+- SettingsModal: user-level settings (folder status command, standard
+  action commands, and custom command keybindings).
 - HelpModal: scrollable keybinding reference with descriptions.
 """
 
@@ -39,7 +39,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from flan.config import Command
+from flan.config import ActionConfig, STANDARD_ACTIONS, Command
 from flan.folderstatus import DEFAULT_STATUS_COMMAND
 from flan.model import Agent, Task, TaskStatus
 
@@ -994,7 +994,18 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("D", "Edit task dependencies (same file only)"),
             ("[ / ]", "Cycle task assignee backward / forward"),
             ("K / J", "Move a new task up / down within its group (shift+k / shift+j)"),
-            ("g", "Manage agents (add, rename, delete)"),
+            ("A", "Manage agents (add, rename, delete)"),
+        ],
+    ),
+    (
+        "Standard actions (user config)",
+        [
+            (
+                spec.key,
+                f"{spec.label} command — set in Settings (S); "
+                "unconfigured keys show a toast",
+            )
+            for spec in STANDARD_ACTIONS
         ],
     ),
     (
@@ -1035,7 +1046,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "General",
         [
             ("?", "Show this help"),
-            ("S", "Settings (status command, custom command keys)"),
+            ("S", "Settings (status command, standard actions, custom keys)"),
             ("q", "Quit"),
         ],
     ),
@@ -1044,20 +1055,21 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
 
 @dataclass
 class SettingsResult:
-    """The Settings dialog's result: status command + custom commands."""
+    """The Settings dialog's complete user-config result."""
 
     status_command: str
     commands: list[Command]
+    actions: dict[str, ActionConfig]
 
 
 class SettingsModal(ModalScreen[SettingsResult | None]):
-    """User-level settings: folder status command + custom command keys.
+    """User-level settings for status, standard actions, and custom keys.
 
-    The custom commands section lists the configured keybindings with
-    Add / Edit / Delete buttons; each entry is edited in an inline form
-    (key, command, description, terminal checkbox, close-on-exit checkbox).
+    Standard actions have fixed keys and labels; each has a command input
+    and execution checkboxes. The custom commands section lists additional
+    keybindings with Add / Edit / Delete buttons and an inline form.
     Returns a SettingsResult on save, or None on cancel. Enter in the
-    status command input saves everything; Escape cancels.
+    status or a standard-action command input saves everything; Escape cancels.
     """
 
     CSS = DIALOG_CSS + """
@@ -1065,10 +1077,25 @@ SettingsModal { align: center middle; }
 #dialog {
     overflow-y: auto;
 }
-#hint, #commands-hint {
+#hint, #actions-hint, #commands-hint {
     color: $text-muted;
     height: auto;
     margin-top: 1;
+}
+.action-label {
+    height: auto;
+    margin-top: 1;
+    color: $text-muted;
+}
+.action-row {
+    height: 3;
+}
+.action-row Input {
+    width: 1fr;
+}
+.action-row Checkbox {
+    width: auto;
+    margin-left: 1;
 }
 #default-command {
     color: $text-muted;
@@ -1118,10 +1145,16 @@ SettingsModal { align: center middle; }
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, current_command: str, commands: list[Command]) -> None:
+    def __init__(
+        self,
+        current_command: str,
+        commands: list[Command],
+        actions: dict[str, ActionConfig] | None = None,
+    ) -> None:
         super().__init__()
         self._current_command = current_command
         self._commands = list(commands)
+        self._actions = dict(actions or {})
         self._editing: int | None = None  # index being edited; None = adding
 
     def compose(self) -> ComposeResult:
@@ -1137,6 +1170,32 @@ SettingsModal { align: center middle; }
                 id="hint",
             )
             yield Label(f"Default: {DEFAULT_STATUS_COMMAND}", id="default-command")
+            yield Label("Standard actions", classes="section")
+            yield Label(
+                "Fixed keys with user-configured commands. Placeholders {id}, "
+                "{short_id}, {path} and {label} expand like custom commands; "
+                "an empty command leaves the action unconfigured.",
+                id="actions-hint",
+            )
+            for spec in STANDARD_ACTIONS:
+                action = self._actions.get(spec.name)
+                yield Label(f"{spec.key} — {spec.label}", classes="action-label")
+                with Horizontal(classes="action-row"):
+                    yield Input(
+                        value=action.command if action else "",
+                        placeholder="Command template (empty = not configured)",
+                        id=f"action-{spec.name}-command",
+                    )
+                    yield Checkbox(
+                        "Terminal",
+                        value=action.terminal if action else True,
+                        id=f"action-{spec.name}-terminal",
+                    )
+                    yield Checkbox(
+                        "Close on exit",
+                        value=action.close_on_exit if action else False,
+                        id=f"action-{spec.name}-close",
+                    )
             yield Label("Custom commands", classes="section")
             yield OptionList(id="commands", markup=False)
             with Horizontal(id="cmd-buttons"):
@@ -1305,12 +1364,38 @@ SettingsModal { align: center middle; }
             self._save_all()
         elif event.input.id in ("form-key", "form-command", "form-description"):
             self._save_form()
+        elif event.input.id.startswith("action-") and event.input.id.endswith(
+            "-command"
+        ):
+            self._save_all()
 
     def _save_all(self) -> None:
+        known = {spec.name for spec in STANDARD_ACTIONS}
+        actions = {
+            name: action
+            for name, action in self._actions.items()
+            if name not in known
+        }
+        for spec in STANDARD_ACTIONS:
+            command = self.query_one(
+                f"#action-{spec.name}-command", Input
+            ).value.strip()
+            if not command:
+                continue
+            actions[spec.name] = ActionConfig(
+                command=command,
+                terminal=self.query_one(
+                    f"#action-{spec.name}-terminal", Checkbox
+                ).value,
+                close_on_exit=self.query_one(
+                    f"#action-{spec.name}-close", Checkbox
+                ).value,
+            )
         self.dismiss(
             SettingsResult(
                 status_command=self.query_one("#command", Input).value.strip(),
                 commands=list(self._commands),
+                actions=actions,
             )
         )
 

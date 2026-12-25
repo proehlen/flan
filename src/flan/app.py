@@ -126,6 +126,7 @@ from flan.config import (
     expand_command,
     get_actions,
     get_commands,
+    set_actions,
     set_commands,
 )
 from flan.discovery import DiscoveryError, discover, match_node
@@ -1049,8 +1050,10 @@ class FlanApp(App):
             if result is None:
                 return
             set_status_command(result.status_command)
+            set_actions(result.actions)
             set_commands(result.commands)
             self._status_command = get_status_command()
+            self._actions = get_actions()
             self._register_custom_commands()
             # Results still in flight came from the previous command.
             self._status_generation += 1
@@ -1066,7 +1069,8 @@ class FlanApp(App):
             self.notify("Settings saved", timeout=2)
 
         self.push_screen(
-            SettingsModal(current, get_commands()), on_settings_result
+            SettingsModal(current, get_commands(), get_actions()),
+            on_settings_result,
         )
 
     # ------------------------------------------------------------------
