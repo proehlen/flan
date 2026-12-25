@@ -396,6 +396,7 @@ def add_task(
     target_date: date | None = None,
     depends_on: list[str] | None = None,
     assignee: str | None = None,
+    session_id: str | None = None,
 ) -> Task:
     """Add a task to ``node_id``. Returns the new task."""
     if node_id not in flan_file.nodes:
@@ -410,6 +411,7 @@ def add_task(
         target_date=target_date,
         depends_on=depends_on or [],
         assignee=assignee,
+        session_id=session_id,
     )
     flan_file.tasks[task.id] = task
     _validate_after(flan_file)
@@ -453,12 +455,13 @@ def update_task(
     target_date: date | None,
     begin_date: date | None = None,
     assignee: str | None = None,
+    session_id: str | None = None,
 ) -> Task:
-    """Full-update a task's label, description, dates, and assignee.
+    """Full-update a task's label, description, dates, assignee, session.
 
     Unlike ``edit_task`` (partial update), every field is replaced; pass
-    None for description/begin_date/target_date/assignee to clear them.
-    Returns the updated task.
+    None for description/begin_date/target_date/assignee/session_id to
+    clear them. Returns the updated task.
     """
     if task_id not in flan_file.tasks:
         raise OperationError(f"Task {task_id} not found")
@@ -471,6 +474,7 @@ def update_task(
     task.begin_date = begin_date
     task.target_date = target_date
     task.assignee = assignee
+    task.session_id = session_id
     _validate_after(flan_file)
     return task
 
@@ -490,6 +494,25 @@ def set_task_assignee(
 
     task = flan_file.tasks[task_id]
     task.assignee = assignee
+    _validate_after(flan_file)
+    return task
+
+
+def set_task_session_id(
+    flan_file: FlanFile,
+    task_id: str,
+    session_id: str | None,
+) -> Task:
+    """Set a task's AI session ID. Pass None to clear. Returns the updated task.
+
+    The session ID is free text — it identifies an AI CLI session that
+    can be resumed for this task (see ``resume_command`` in config.py).
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    task = flan_file.tasks[task_id]
+    task.session_id = session_id
     _validate_after(flan_file)
     return task
 
@@ -894,6 +917,7 @@ def split(
             commit=task.commit,
             status_changed_at=task.status_changed_at,
             assignee=task.assignee,
+            session_id=task.session_id,
         )
         child_file.tasks[tid] = moved_task
 
@@ -1044,6 +1068,7 @@ def merge_back(
             commit=task.commit,
             status_changed_at=task.status_changed_at,
             assignee=task.assignee,
+            session_id=task.session_id,
         )
 
     # Convert reference → real inline

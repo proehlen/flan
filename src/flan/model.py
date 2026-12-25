@@ -93,6 +93,7 @@ class Task:
     commit: str | None = None  # reference commit hash, set when implemented
     status_changed_at: datetime | None = None  # UTC timestamp of last status change
     assignee: str | None = None  # free-text assignee (agent id); None = unassigned
+    session_id: str | None = None  # AI session ID for resuming work on this task
 
     def is_deferred(self, today: date | None = None) -> bool:
         """Whether this task is deferred (begin date is in the future).
@@ -352,6 +353,8 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         d["status_changed_at"] = task.status_changed_at.isoformat()
     if task.assignee is not None:
         d["assignee"] = task.assignee
+    if task.session_id is not None:
+        d["session_id"] = task.session_id
     return d
 
 
@@ -407,6 +410,7 @@ def _parse_task(d: dict[str, Any]) -> Task:
         commit=d.get("commit"),
         status_changed_at=status_changed_at,
         assignee=d.get("assignee"),
+        session_id=d.get("session_id"),
     )
 
 
