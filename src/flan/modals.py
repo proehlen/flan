@@ -132,6 +132,7 @@ class TaskFormResult:
     target_date: date | None
     status: TaskStatus
     assignee: str | None
+    session_id: str | None
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
@@ -253,6 +254,7 @@ TaskFormModal.wide #buttons Button {
         target_date: str = "",
         status: TaskStatus = TaskStatus.NEW,
         assignee: str | None = None,
+        session_id: str = "",
         agents: list[Agent] | None = None,
     ) -> None:
         super().__init__()
@@ -263,6 +265,7 @@ TaskFormModal.wide #buttons Button {
         self._target_date = target_date
         self._status = status
         self._assignee = assignee
+        self._session_id = session_id
         self._agents = agents or []
 
     def compose(self) -> ComposeResult:
@@ -322,6 +325,12 @@ TaskFormModal.wide #buttons Button {
                                 value=current_assignee,
                                 id="assignee",
                             )
+                    yield Label("AI session ID (optional)")
+                    yield Input(
+                        value=self._session_id,
+                        placeholder="e.g. abc123-def456 (for resuming)",
+                        id="session-id",
+                    )
                     yield Label("", id="error")
                     with Horizontal(id="buttons"):
                         yield Button("Save", id="save", variant="primary")
@@ -372,8 +381,12 @@ TaskFormModal.wide #buttons Button {
         assignee = (
             None if raw_assignee == self._UNASSIGNED else str(raw_assignee)
         )
+        session_id = self.query_one("#session-id", Input).value.strip() or None
         self.dismiss(
-            TaskFormResult(label, description, begin_date, target_date, status, assignee)
+            TaskFormResult(
+                label, description, begin_date, target_date, status, assignee,
+                session_id,
+            )
         )
 
     def action_cancel(self) -> None:
@@ -1005,7 +1018,13 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             (
                 spec.key,
                 f"{spec.label} command — set in Settings (S); "
-                "unconfigured keys show a toast",
+                "unconfigured keys show a toast"
+                + (
+                    "; asks \"Resume session?\" when the task has a "
+                    "session ID and a resume command is configured"
+                    if spec.name == "ai"
+                    else ""
+                ),
             )
             for spec in STANDARD_ACTIONS
         ],
@@ -1202,9 +1221,9 @@ SettingsModal #dialog {
                     with VerticalScroll(classes="settings-pane"):
                         yield Label(
                             "Fixed keys with user-configured commands. Placeholders "
-                            "{id}, {short_id}, {path} and {label} expand like custom "
-                            "commands; an empty command leaves the action "
-                            "unconfigured.",
+                            "{id}, {short_id}, {path}, {label} and {session_id} "
+                            "expand like custom commands; an empty command leaves "
+                            "the action unconfigured.",
                             id="actions-hint",
                         )
                         for spec in STANDARD_ACTIONS:
@@ -1232,6 +1251,25 @@ SettingsModal #dialog {
                                     ),
                                     id=f"action-{spec.name}-close",
                                 )
+                            if spec.name == "ai":
+                                yield Label(
+                                    "Resume command (optional) — offered as "
+                                    "\"Resume session?\" when the task has a "
+                                    "session ID recorded",
+                                    classes="action-label",
+                                )
+                                with Horizontal(classes="action-row"):
+                                    yield Input(
+                                        value=(
+                                            action.resume_command
+                                            if action and action.resume_command
+                                            else ""
+                                        ),
+                                        placeholder=(
+                                            "e.g. vibe --resume {session_id}"
+                                        ),
+                                        id="action-ai-resume-command",
+                                    )
                 with TabPane("Custom commands", id="commands-pane"):
                     with VerticalScroll(classes="settings-pane"):
                         yield OptionList(id="commands", markup=False)
@@ -1242,7 +1280,8 @@ SettingsModal #dialog {
                         yield Label("", id="cmd-error")
                         yield Label(
                             "Each entry runs on a keypress; {id}, {short_id}, "
-                            "{path} and {label} expand to the selected item, "
+                            "{path}, {label} and {session_id} expand to the "
+                            "selected item, "
                             "shell-quoted (do not add your own quotes around them). "
                             "{path} is the nearest real folder, like the o key. "
                             "Custom keys override built-in bindings. Stored in your "
@@ -1413,8 +1452,9 @@ SettingsModal #dialog {
             self._save_all()
         elif event.input.id in ("form-key", "form-command", "form-description"):
             self._save_form()
-        elif event.input.id.startswith("action-") and event.input.id.endswith(
-            "-command"
+        elif event.input.id.startswith("action-") and (
+            event.input.id.endswith("-command")
+            or event.input.id.endswith("-resume-command")
         ):
             self._save_all()
 
@@ -1426,6 +1466,12 @@ SettingsModal #dialog {
             ).value.strip()
             if not command:
                 continue
+            resume_command: str | None = None
+            if spec.name == "ai":
+                raw_resume = self.query_one(
+                    "#action-ai-resume-command", Input
+                ).value.strip()
+                resume_command = raw_resume or None
             actions[spec.name] = ActionConfig(
                 command=command,
                 terminal=self.query_one(
@@ -1434,6 +1480,7 @@ SettingsModal #dialog {
                 close_on_exit=self.query_one(
                     f"#action-{spec.name}-close", Checkbox
                 ).value,
+                resume_command=resume_command,
             )
         self.dismiss(
             SettingsResult(
