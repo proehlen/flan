@@ -124,8 +124,9 @@ class ActionConfig:
     ``resume_command`` (AI action only) is an optional second command
     template used to resume an existing AI session instead of starting a
     new one. When both a ``session_id`` is recorded on the selected task
-    and ``resume_command`` is configured, pressing the action's key asks
-    "Resume session?" — Yes runs ``resume_command``, No runs ``command``.
+    and ``resume_command`` is configured, pressing the action's key shows
+    a three-way dialog: Resume runs ``resume_command``, New session runs
+    ``command``, Cancel backs out without running anything.
     """
 
     command: str

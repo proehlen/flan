@@ -4,6 +4,8 @@ Provides the input dialogs used by the TUI editing actions:
 - TextPromptModal: single-line text prompt (labels, paths).
 - TaskFormModal: add/edit form for tasks (label, description, target date).
 - ConfirmModal: yes/no confirmation for destructive actions.
+- ResumeSessionModal: three-way Resume / New session / Cancel choice when
+  the AI action finds a recorded session ID on the selected task.
 - MessageModal: scrollable message display (e.g. boundary conflict lists).
 - DependencyPickerModal: fuzzy picker over same-file task labels.
 - DirectoryPickerModal: navigable mini file explorer for choosing a directory.
@@ -479,6 +481,61 @@ FolderDeleteModal { align: center middle; }
             self.dismiss(FolderDeleteResult.DISSOLVE)
         elif event.button.id == "delete":
             self.dismiss(FolderDeleteResult.DELETE)
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ResumeSessionResult(StrEnum):
+    """The user's choice in a ResumeSessionModal."""
+
+    RESUME = "resume"
+    NEW_SESSION = "new_session"
+
+
+class ResumeSessionModal(ModalScreen[ResumeSessionResult | None]):
+    """Three-way choice when the AI action finds a recorded session ID.
+
+    Options:
+    - Resume: run the configured resume command with the recorded session ID.
+    - New session: run the normal AI command, starting a fresh session.
+    - Cancel: back out entirely — no command runs (Escape also cancels).
+
+    Returns ResumeSessionResult.RESUME, ResumeSessionResult.NEW_SESSION,
+    or None if cancelled. Cancel is focused by default (safe default).
+    """
+
+    CSS = DIALOG_CSS + """
+ResumeSessionModal { align: center middle; }
+"""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, message: str) -> None:
+        super().__init__()
+        self._title = title
+        self._message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self._title, id="title")
+            yield Static(self._message)
+            with Horizontal(id="buttons"):
+                yield Button("Resume", id="resume", variant="primary")
+                yield Button("New session", id="new-session")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        # Safe default: focus the cancel button.
+        self.query_one("#cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "resume":
+            self.dismiss(ResumeSessionResult.RESUME)
+        elif event.button.id == "new-session":
+            self.dismiss(ResumeSessionResult.NEW_SESSION)
         else:
             self.dismiss(None)
 

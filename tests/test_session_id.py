@@ -13,7 +13,7 @@ from flan.app import FlanApp, FlanTree
 from flan.cli import cli_main
 from flan.config import ActionConfig, expand_command, get_actions, set_actions
 from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
-from flan.modals import ConfirmModal
+from flan.modals import ResumeSessionModal
 from flan.operations import set_task_session_id
 from flan.view import ViewNode
 
@@ -305,7 +305,7 @@ def test_cli_show_includes_session_id(
 async def test_v_prompts_resume_when_session_id_and_resume_command(
     tmp_path: Path, isolated_flan_config: Path
 ) -> None:
-    """Both session_id + resume_command configured → ConfirmModal appears."""
+    """Both session_id + resume_command configured → ResumeSessionModal appears."""
     _write_config(
         isolated_flan_config,
         actions={
@@ -325,7 +325,7 @@ async def test_v_prompts_resume_when_session_id_and_resume_command(
         await _select(pilot, tree, lambda v: v.is_task)
         await pilot.press("v")
         await pilot.pause()
-        assert isinstance(app.screen, ConfirmModal)
+        assert isinstance(app.screen, ResumeSessionModal)
 
 
 async def test_v_no_prompt_when_no_session_id(
@@ -352,7 +352,7 @@ async def test_v_no_prompt_when_no_session_id(
         with patch("flan.app.subprocess.Popen") as mock_popen:
             await pilot.press("v")
             await pilot.pause()
-            assert not isinstance(app.screen, ConfirmModal)
+            assert not isinstance(app.screen, ResumeSessionModal)
 
     mock_popen.assert_called_once()
     assert mock_popen.call_args.args[0] == f"vibe {task.id}"
@@ -376,7 +376,7 @@ async def test_v_no_prompt_when_no_resume_command(
         with patch("flan.app.subprocess.Popen") as mock_popen:
             await pilot.press("v")
             await pilot.pause()
-            assert not isinstance(app.screen, ConfirmModal)
+            assert not isinstance(app.screen, ResumeSessionModal)
 
     mock_popen.assert_called_once()
     assert mock_popen.call_args.args[0] == f"vibe {task.id}"
@@ -405,20 +405,19 @@ async def test_v_resume_yes_runs_resume_command(
         await _select(pilot, tree, lambda v: v.is_task)
         await pilot.press("v")
         await pilot.pause()
-        assert isinstance(app.screen, ConfirmModal)
+        assert isinstance(app.screen, ResumeSessionModal)
         with patch("flan.app.subprocess.Popen") as mock_popen:
-            # Click the "Resume" (yes) button
-            await pilot.click("#yes")
+            await pilot.click("#resume")
             await pilot.pause()
 
     mock_popen.assert_called_once()
     assert mock_popen.call_args.args[0] == "vibe --resume sess-123"
 
 
-async def test_v_resume_no_runs_normal_command(
+async def test_v_resume_new_session_runs_normal_command(
     tmp_path: Path, isolated_flan_config: Path
 ) -> None:
-    """Declining 'Resume session?' runs the normal command."""
+    """'New session' runs the normal command (what v does with no session)."""
     _write_config(
         isolated_flan_config,
         actions={
@@ -438,14 +437,77 @@ async def test_v_resume_no_runs_normal_command(
         await _select(pilot, tree, lambda v: v.is_task)
         await pilot.press("v")
         await pilot.pause()
-        assert isinstance(app.screen, ConfirmModal)
+        assert isinstance(app.screen, ResumeSessionModal)
         with patch("flan.app.subprocess.Popen") as mock_popen:
-            # Click the "Cancel" (no) button
-            await pilot.click("#no")
+            await pilot.click("#new-session")
             await pilot.pause()
 
     mock_popen.assert_called_once()
     assert mock_popen.call_args.args[0] == f"vibe {task.id}"
+
+
+async def test_v_resume_cancel_backs_out(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Cancel backs out of the dialog without running any command."""
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": "vibe {id}",
+                "resume_command": "vibe --resume {session_id}",
+                "terminal": False,
+            }
+        },
+    )
+    _, _, task = _project(tmp_path, session_id="sess-123")
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        await pilot.pause()
+        assert isinstance(app.screen, ResumeSessionModal)
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.click("#cancel")
+            await pilot.pause()
+            assert not isinstance(app.screen, ResumeSessionModal)
+
+    mock_popen.assert_not_called()
+
+
+async def test_v_resume_escape_backs_out(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Escape in the dialog backs out without running any command."""
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": "vibe {id}",
+                "resume_command": "vibe --resume {session_id}",
+                "terminal": False,
+            }
+        },
+    )
+    _, _, task = _project(tmp_path, session_id="sess-123")
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        await pilot.pause()
+        assert isinstance(app.screen, ResumeSessionModal)
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, ResumeSessionModal)
+
+    mock_popen.assert_not_called()
 
 
 async def test_v_resume_prompt_not_shown_for_folder(
@@ -472,7 +534,7 @@ async def test_v_resume_prompt_not_shown_for_folder(
         with patch("flan.app.subprocess.Popen") as mock_popen:
             await pilot.press("v")
             await pilot.pause()
-            assert not isinstance(app.screen, ConfirmModal)
+            assert not isinstance(app.screen, ResumeSessionModal)
 
     mock_popen.assert_called_once()
 

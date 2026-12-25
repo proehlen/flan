@@ -38,8 +38,9 @@ first usable release.
 - Optional **session_id** (free-text string), recording an AI CLI session
   ID against the task. When both a `session_id` is recorded and the AI
   standard action has a `resume_command` configured, pressing `v` on the
-  task asks "Resume session?" — Yes runs the resume command (with
-  `{session_id}` expanded), No runs the normal AI command. Recorded via
+  task shows a three-way dialog: Resume runs the resume command (with
+  `{session_id}` expanded), New session runs the normal AI command,
+  Cancel backs out without running anything. Recorded via
   `flan session <id> <session-id>` (CLI) or the task edit form (TUI).
 
 ### Agents
@@ -361,14 +362,16 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - **AI session resume:** the `ai` action accepts an optional
   `resume_command` template in addition to `command`. When the selected
   task has a `session_id` recorded and `resume_command` is configured,
-  pressing `v` shows a "Resume session?" confirmation — Yes runs
-  `resume_command` (typically something like `vibe --resume {session_id}`),
-  No runs the normal `command` (typically starting a new session to pick
-  up the task). The `{session_id}` placeholder is available in all command
-  templates (standard actions and custom commands); it expands to the
-  selected task's recorded session ID, or an empty string for folders and
-  tasks without one. Session IDs are recorded via `flan session <id>
-  <session-id>` (omit the session ID to clear) or the task edit form.
+  pressing `v` shows a "Resume session?" dialog with three choices:
+  Resume runs `resume_command` (typically something like
+  `vibe --resume {session_id}`), New session runs the normal `command`
+  (typically starting a fresh session to pick up the task), and Cancel
+  (or Escape) backs out without running anything. The `{session_id}`
+  placeholder is available in all command templates (standard actions and
+  custom commands); it expands to the selected task's recorded session
+  ID, or an empty string for folders and tasks without one. Session IDs
+  are recorded via `flan session <id> <session-id>` (omit the session ID
+  to clear) or the task edit form.
 - **Additional custom command keybindings:** the user can define their own
   keys in the user-level config (`commands` list in
   `~/.config/flan/config.json` — same file, same user-level-only rule as

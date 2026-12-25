@@ -160,6 +160,8 @@ from flan.modals import (
     FolderDeleteResult,
     HelpModal,
     MessageModal,
+    ResumeSessionModal,
+    ResumeSessionResult,
     SettingsModal,
     SettingsResult,
     TaskFormModal,
@@ -2206,8 +2208,9 @@ class FlanApp(App):
         """Run the configured AI CLI command (key: v).
 
         When the selected task has a recorded ``session_id`` and the AI
-        action has a ``resume_command`` configured, asks "Resume session?"
-        first — Yes runs the resume command, No runs the normal command.
+        action has a ``resume_command`` configured, shows a three-way
+        dialog first: Resume runs the resume command, New session runs
+        the normal command, Cancel backs out entirely.
         """
         self._run_standard_action("ai")
 
@@ -2237,15 +2240,12 @@ class FlanApp(App):
                 and view.task.session_id
             ):
                 self.push_screen(
-                    ConfirmModal(
+                    ResumeSessionModal(
                         "Resume session",
-                        f"Resume session {view.task.session_id}?\n\n"
-                        f"No starts a new session for '{view.label}'.",
-                        confirm_label="Resume",
+                        f"Task '{view.label}' has a recorded session:\n"
+                        f"{view.task.session_id}",
                     ),
-                    lambda confirmed: self._on_resume_choice(
-                        confirmed, action, view
-                    ),
+                    lambda result: self._on_resume_choice(result, action),
                 )
                 return
 
@@ -2256,16 +2256,22 @@ class FlanApp(App):
         )
 
     def _on_resume_choice(
-        self, confirmed: bool, action: ActionConfig, view: ViewNode
+        self, result: ResumeSessionResult | None, action: ActionConfig
     ) -> None:
-        """Handle the "Resume session?" choice for the AI action."""
-        if confirmed and action.resume_command:
+        """Handle the resume-session dialog choice for the AI action.
+
+        RESUME runs the configured resume command, NEW_SESSION runs the
+        normal command, and None (Cancel or Escape) backs out entirely
+        without running anything. ``_run_command`` re-resolves the current
+        selection, which cannot change while the modal is open.
+        """
+        if result == ResumeSessionResult.RESUME and action.resume_command:
             self._run_command(
                 action.resume_command,
                 terminal=action.terminal,
                 close_on_exit=action.close_on_exit,
             )
-        else:
+        elif result == ResumeSessionResult.NEW_SESSION:
             self._run_command(
                 action.command,
                 terminal=action.terminal,
