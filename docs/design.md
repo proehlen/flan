@@ -371,7 +371,11 @@ Default suggestion: `./<slugified-label>`, created if missing.
   custom commands); it expands to the selected task's recorded session
   ID, or an empty string for folders and tasks without one. Session IDs
   are recorded via `flan session <id> <session-id>` (omit the session ID
-  to clear) or the task edit form.
+  to clear) or the task edit form. The resume command shares the AI
+  action's `terminal` and `close_on_exit` settings — there is one pair
+  per action, not per command. In Settings, the resume command row
+  displays disabled checkboxes that mirror the main AI row's values and
+  update live when they change, making the sharing visible.
 - **Additional custom command keybindings:** the user can define their own
   keys in the user-level config (`commands` list in
   `~/.config/flan/config.json` — same file, same user-level-only rule as

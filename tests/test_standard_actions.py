@@ -514,3 +514,91 @@ async def test_help_lists_standard_actions_and_new_agents_key(
         "[bold $primary]g[/bold $primary]  Manage agents" in content
         for content in contents
     )
+
+
+async def test_resume_row_checkboxes_mirror_ai_action_settings(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """The resume command row shows disabled checkboxes mirroring the AI action's.
+
+    The resume command shares the AI action's terminal/close_on_exit settings
+    (one pair per action, not per command). The resume row displays disabled
+    checkboxes that reflect and track the main AI checkboxes.
+    """
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": "vibe {id}",
+                "resume_command": "vibe --resume {session_id}",
+                "terminal": True,
+                "close_on_exit": True,
+            }
+        },
+    )
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        modal = app.screen
+        await _activate_settings_tab(pilot, "actions-pane")
+
+        # Resume row checkboxes exist and are disabled.
+        resume_terminal = modal.query_one("#action-ai-resume-terminal", Checkbox)
+        resume_close = modal.query_one("#action-ai-resume-close", Checkbox)
+        assert resume_terminal.disabled
+        assert resume_close.disabled
+
+        # They initialise to the stored AI action values.
+        assert resume_terminal.value is True
+        assert resume_close.value is True
+
+        # Toggling the main AI checkboxes updates the mirrored resume ones.
+        main_terminal = modal.query_one("#action-ai-terminal", Checkbox)
+        main_close = modal.query_one("#action-ai-close", Checkbox)
+        main_terminal.value = False
+        await pilot.pause()
+        assert resume_terminal.value is False
+        assert resume_close.value is True  # unchanged
+
+        main_close.value = False
+        await pilot.pause()
+        assert resume_close.value is False
+
+        # Toggling back also propagates.
+        main_terminal.value = True
+        main_close.value = True
+        await pilot.pause()
+        assert resume_terminal.value is True
+        assert resume_close.value is True
+
+
+async def test_resume_row_checkboxes_default_when_unconfigured(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """With no AI action configured, resume mirrors show the defaults."""
+    _write_config(isolated_flan_config)
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        modal = app.screen
+        await _activate_settings_tab(pilot, "actions-pane")
+
+        resume_terminal = modal.query_one("#action-ai-resume-terminal", Checkbox)
+        resume_close = modal.query_one("#action-ai-resume-close", Checkbox)
+        assert resume_terminal.disabled
+        assert resume_close.disabled
+        # Defaults match the main AI row: terminal=True, close_on_exit=False.
+        assert resume_terminal.value is True
+        assert resume_close.value is False

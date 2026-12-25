@@ -1194,6 +1194,10 @@ SettingsModal #dialog {
     width: auto;
     margin-left: 1;
 }
+.action-row Checkbox:disabled {
+    color: $text-muted;
+    text-style: dim;
+}
 #default-command {
     color: $text-muted;
     height: auto;
@@ -1312,7 +1316,8 @@ SettingsModal #dialog {
                                 yield Label(
                                     "Resume command (optional) — offered as "
                                     "\"Resume session?\" when the task has a "
-                                    "session ID recorded",
+                                    "session ID recorded. Shares the Terminal "
+                                    "and Close on exit settings above.",
                                     classes="action-label",
                                 )
                                 with Horizontal(classes="action-row"):
@@ -1326,6 +1331,24 @@ SettingsModal #dialog {
                                             "e.g. vibe --resume {session_id}"
                                         ),
                                         id="action-ai-resume-command",
+                                    )
+                                    yield Checkbox(
+                                        "Terminal",
+                                        value=(
+                                            action.terminal if action else True
+                                        ),
+                                        id="action-ai-resume-terminal",
+                                        disabled=True,
+                                    )
+                                    yield Checkbox(
+                                        "Close on exit",
+                                        value=(
+                                            action.close_on_exit
+                                            if action
+                                            else False
+                                        ),
+                                        id="action-ai-resume-close",
+                                        disabled=True,
                                     )
                 with TabPane("Custom commands", id="commands-pane"):
                     with VerticalScroll(classes="settings-pane"):
@@ -1514,6 +1537,23 @@ SettingsModal #dialog {
             or event.input.id.endswith("-resume-command")
         ):
             self._save_all()
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        """Mirror the AI action's Terminal/Close checkboxes onto the resume row.
+
+        The resume command shares the AI action's ``terminal`` and
+        ``close_on_exit`` settings (there is one pair stored per action, not
+        per command). The resume row shows disabled checkboxes that reflect
+        the shared values so it is clear the settings apply to both commands.
+        """
+        if event.checkbox.id == "action-ai-terminal":
+            self.query_one("#action-ai-resume-terminal", Checkbox).value = (
+                event.value
+            )
+        elif event.checkbox.id == "action-ai-close":
+            self.query_one("#action-ai-resume-close", Checkbox).value = (
+                event.value
+            )
 
     def _save_all(self) -> None:
         actions: dict[str, ActionConfig] = {}
