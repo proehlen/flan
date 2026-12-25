@@ -23,10 +23,11 @@ Key bindings (press ? in the TUI for a full help dialog):
 - g: git tool          v: AI CLI          E: file explorer
   (standard actions with user-configured commands; unconfigured actions show
   a toast). R: refresh folder status lines; S: settings
-- Custom command keys: additional user-defined keybindings from the user-level config
-  (~/.config/flan/config.json, "commands" list — see config.py). Each runs a
-  shell command template with {id}/{short_id}/{path}/{label} placeholders
-  against the selected item, either inside a new terminal in {path} or
+- Custom command keys: additional user-defined keybindings from the
+  user-level config (~/.config/flan/config.json, "commands" list — see
+  config.py). Each runs a shell command template with
+  {id}/{short_id}/{path}/{label} placeholders against the selected item,
+  either inside a new terminal in {path} or
   detached. Custom keys override built-in bindings; ? lists them.
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)

@@ -57,7 +57,7 @@ name = "Vibe"     # human-readable display name
 - **Split** copies the parent's agent list into the child file.
   **Merge back** merges the child's agents into the parent (adding any
   that are new).
-- In the TUI: `g` opens the agent management modal (add / rename /
+- In the TUI: `A` opens the agent management modal (add / rename /
   delete). `[` and `]` cycle the selected task's assignee backward /
   forward through unassigned + the file's agent IDs. The task edit form
   offers an "Assigned to" dropdown populated from the master list.
@@ -332,11 +332,26 @@ Default suggestion: `./<slugified-label>`, created if missing.
   handled individually (e.g. `kitty --directory`, `alacritty
   --working-directory`, or `-e sh -c 'cd ... && exec $SHELL'` for xterm-style
   terminals).
-- **Custom command keybindings:** the user can define their own keys in the
-  user-level config (`commands` list in `~/.config/flan/config.json` — same
-  file, same user-level-only rule as `status_command`: arbitrary shell
-  execution is never read from project files). Each entry has a `key` (any
-  Textual key name), a `command` template, a `terminal` flag, an optional
+- **Standard action keybindings:** `g` runs the user's Git tool, `v` runs
+  their AI CLI, and `E` opens their file explorer. Flan owns these fixed
+  keys and labels (`STANDARD_ACTIONS` in `config.py`), not the executables.
+  The user-level `actions` object in `~/.config/flan/config.json` maps the
+  names `git`, `ai`, and `explorer` to entries with a `command` template, a
+  `terminal` flag, and an optional `close_on_exit` flag. Unrecognized action
+  names are ignored and removed on the next Settings save. Commands use the
+  same placeholder expansion, nearest-folder resolution, and terminal or
+  detached execution as the additional custom commands below. A missing or
+  blank entry runs nothing and shows a `<Label> not yet configured` toast
+  (for example, `Git not yet configured`). Standard actions are edited in
+  Settings on `S` and listed in Help on `?`. Additional custom commands
+  retain their priority override rule, so legacy custom entries on `g`,
+  `v`, or `E` keep working until they are moved into `actions`.
+- **Additional custom command keybindings:** the user can define their own
+  keys in the user-level config (`commands` list in
+  `~/.config/flan/config.json` — same file, same user-level-only rule as
+  `status_command`: arbitrary shell execution is never read from project
+  files). Each entry has a `key` (any Textual key name), a `command`
+  template, a `terminal` flag, an optional
   `description`, and an optional `close_on_exit` flag. Pressing the key
   expands `{id}`, `{short_id}`, `{path}` and `{label}` (shell-quoted, single
   pass, so values are never re-expanded) against the selected item —
@@ -354,9 +369,9 @@ Default suggestion: `./<slugified-label>`, created if missing.
   to modal widgets while a dialog is open, so dialog input is never
   swallowed. Entries are managed in the Settings dialog on `S`
   (add/edit/delete with duplicate-key validation) and listed in the help
-  dialog (`?`). This keeps flan tool-agnostic: the config maps keys to
-  arbitrary commands, so any integration (e.g. picking a task up in an
-  external tool) lives entirely in the user's config, not in flan's code.
+  dialog (`?`). Together with named standard actions, this keeps flan
+  tool-agnostic: integrations (e.g. picking a task up in an external tool)
+  live entirely in the user's config, not in flan's code.
 - **Folder status lines:** every folder with a filesystem path (root, real
   📁, reference 📄) runs a user-configured shell command in its directory
   and shows the first output line (dim) after its tree label; the full
