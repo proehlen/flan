@@ -6,6 +6,12 @@ Subcommands (bare ``flan`` still launches the TUI):
 - ``flan show``      — show one task's full detail
 - ``flan implement`` — mark a task implemented, recording a commit hash
 - ``flan restart``   — return a task to new (preserves the commit hash)
+- ``flan session``   — record or clear an AI session ID on a task
+
+The session ID enables the TUI's "Resume session?" prompt: when the AI
+standard action has a ``resume_command`` configured and the selected task
+has a session ID recorded, pressing ``v`` offers to resume that session
+instead of starting a new one.
 
 All commands discover the governing flan file from the working directory
 (the same rule as the TUI) and write through flan's own model/operations
@@ -23,7 +29,12 @@ from pathlib import Path
 
 from flan.discovery import DiscoveryError, discover
 from flan.model import FlanFile, Node, Task, TaskStatus, ValidationError
-from flan.operations import OperationError, set_task_status, save_file
+from flan.operations import (
+    OperationError,
+    save_file,
+    set_task_session_id,
+    set_task_status,
+)
 
 SHORT_ID_LENGTH = 8
 DESCRIPTION_PREVIEW_WIDTH = 72
@@ -102,6 +113,7 @@ def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
         "node_id": task.node,
         "node_label": node.label if node else None,
         "assignee": task.assignee,
+        "session_id": task.session_id,
         "deferred": task.is_deferred(),
     }
 
@@ -199,6 +211,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     print(f"Node:           {node.label if node else '?'} ({task.node[:SHORT_ID_LENGTH]})")
     print(f"Status:         {status}")
     print(f"Assignee:       {task.assignee or '-'}")
+    print(f"Session ID:     {task.session_id or '-'}")
     print(f"Status changed: {task.status_changed_at.isoformat() if task.status_changed_at else '-'}")
     print(f"Commit:         {task.commit or '-'}")
     print(f"Begin date:     {task.begin_date or '-'}")
@@ -238,11 +251,30 @@ def cmd_restart(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_session(args: argparse.Namespace) -> int:
+    result = load_governing(Path(args.dir))
+    flan_file = result.flan_file
+    task = resolve_task_id(flan_file, args.task_id)
+
+    session_id = args.session_id if args.session_id else None
+    try:
+        set_task_session_id(flan_file, task.id, session_id)
+        save_file(flan_file)
+    except OperationError as e:
+        raise CliError(str(e)) from e
+
+    if session_id:
+        print(f"Recorded session '{session_id}' on '{task.label}' ({task.id[:SHORT_ID_LENGTH]}).")
+    else:
+        print(f"Cleared session ID on '{task.label}' ({task.id[:SHORT_ID_LENGTH]}).")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Parser and entry point
 # ---------------------------------------------------------------------------
 
-CLI_COMMANDS = ("list", "show", "implement", "restart")
+CLI_COMMANDS = ("list", "show", "implement", "restart", "session")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -303,6 +335,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to discover the governing flan file from.",
     )
     p_restart.set_defaults(func=cmd_restart)
+
+    p_session = subparsers.add_parser(
+        "session", help="Record or clear an AI session ID on a task."
+    )
+    p_session.add_argument("task_id", help="Full or short (prefix) task ID.")
+    p_session.add_argument(
+        "session_id",
+        nargs="?",
+        default="",
+        help="AI session ID to record; omit to clear.",
+    )
+    p_session.add_argument(
+        "--dir",
+        default=".",
+        help="Directory to discover the governing flan file from.",
+    )
+    p_session.set_defaults(func=cmd_session)
 
     return parser
 

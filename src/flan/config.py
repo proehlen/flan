@@ -13,8 +13,12 @@ Known keys:
 - ``status_command`` (str) — per-folder status line command; see
   ``folderstatus.py``.
 - ``actions`` (dict) — commands for standard keybindings; see
-  ``ActionConfig`` and ``STANDARD_ACTIONS``.
+  ``ActionConfig`` and ``STANDARD_ACTIONS``. The ``ai`` action accepts an
+  optional ``resume_command`` for resuming a recorded AI session.
 - ``commands`` (list) — additional user-defined keybindings; see ``Command``.
+
+Command templates support ``{id}``, ``{short_id}``, ``{path}``, ``{label}``
+and ``{session_id}`` placeholders (shell-quoted, single-pass expansion).
 """
 
 from __future__ import annotations
@@ -90,9 +94,10 @@ class Command:
     """A user-defined keybinding that runs a shell command.
 
     ``key`` is a Textual key name (e.g. ``"v"``, ``"ctrl+x"``). ``command``
-    is a shell command template in which ``{id}``, ``{short_id}``, ``{path}``
-    and ``{label}`` expand (shell-quoted) against the selected item at
-    keypress time — see ``expand_command``. ``terminal`` selects whether
+    is a shell command template in which ``{id}``, ``{short_id}``, ``{path}``,
+    ``{label}`` and ``{session_id}`` expand (shell-quoted) against the
+    selected item at keypress time — see ``expand_command``. ``terminal``
+    selects whether
     the command runs inside a newly opened terminal in ``{path}`` (True)
     or directly as a detached process with cwd=``{path}`` (False).
     ``close_on_exit`` (only meaningful when ``terminal`` is True) selects
@@ -115,11 +120,19 @@ class ActionConfig:
     Standard actions have fixed keys and labels (see ``STANDARD_ACTIONS``),
     so their config needs no ``key`` or ``description``. Command templates
     support the same placeholders and execution options as ``Command``.
+
+    ``resume_command`` (AI action only) is an optional second command
+    template used to resume an existing AI session instead of starting a
+    new one. When both a ``session_id`` is recorded on the selected task
+    and ``resume_command`` is configured, pressing the action's key shows
+    a three-way dialog: Resume runs ``resume_command``, New session runs
+    ``command``, Cancel backs out without running anything.
     """
 
     command: str
     terminal: bool = True
     close_on_exit: bool = False
+    resume_command: str | None = None
 
 
 ACTIONS_KEY = "actions"
@@ -202,10 +215,16 @@ def get_actions() -> dict[str, ActionConfig]:
         if not isinstance(command, str) or not command.strip():
             continue
         terminal, close_on_exit = _parse_options(entry)
+        resume_command = entry.get("resume_command")
+        if not isinstance(resume_command, str) or not resume_command.strip():
+            resume_command = None
+        else:
+            resume_command = resume_command.strip()
         actions[name] = ActionConfig(
             command=command.strip(),
             terminal=terminal,
             close_on_exit=close_on_exit,
+            resume_command=resume_command,
         )
     return actions
 
@@ -213,15 +232,18 @@ def get_actions() -> dict[str, ActionConfig]:
 def set_actions(actions: dict[str, ActionConfig]) -> None:
     """Persist known actions, removing the config key when none remain."""
     cfg = load_config()
-    serialized = {
-        name: {
+    serialized: dict[str, dict] = {}
+    for name, action in actions.items():
+        if name not in _ACTION_NAMES:
+            continue
+        entry: dict = {
             "command": action.command,
             "terminal": action.terminal,
             "close_on_exit": action.close_on_exit,
         }
-        for name, action in actions.items()
-        if name in _ACTION_NAMES
-    }
+        if action.resume_command is not None:
+            entry["resume_command"] = action.resume_command
+        serialized[name] = entry
     if serialized:
         cfg[ACTIONS_KEY] = serialized
     else:
@@ -229,20 +251,33 @@ def set_actions(actions: dict[str, ActionConfig]) -> None:
     save_config(cfg)
 
 
-_PLACEHOLDER_PATTERN = re.compile(r"\{(id|short_id|path|label)\}")
+_PLACEHOLDER_PATTERN = re.compile(r"\{(id|short_id|path|label|session_id)\}")
 
 
 def expand_command(
-    template: str, *, item_id: str, short_id: str, path: str, label: str
+    template: str,
+    *,
+    item_id: str,
+    short_id: str,
+    path: str,
+    label: str,
+    session_id: str | None = None,
 ) -> str:
-    """Expand ``{id}``/``{short_id}``/``{path}``/``{label}`` in one pass.
+    """Expand ``{id}``/``{short_id}``/``{path}``/``{label}``/``{session_id}``.
 
     Each value is shell-quoted, so templates must not add their own
     quotes around placeholders. Unknown placeholders are left untouched.
     Expansion is a single pass: a label that itself contains ``{id}``
-    is inserted verbatim, never re-expanded.
+    is inserted verbatim, never re-expanded. ``{session_id}`` expands to
+    an empty string when no session ID is recorded on the selected task.
     """
-    values = {"id": item_id, "short_id": short_id, "path": path, "label": label}
+    values = {
+        "id": item_id,
+        "short_id": short_id,
+        "path": path,
+        "label": label,
+        "session_id": session_id or "",
+    }
     return _PLACEHOLDER_PATTERN.sub(
         lambda match: shlex.quote(values[match.group(1)]), template
     )

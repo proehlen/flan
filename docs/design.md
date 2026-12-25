@@ -35,6 +35,13 @@ first usable release.
 - Optional **assignee** (free-text string), naming who the task is assigned
   to. Rendered in the tree as a `[assignee]` prefix before the label.
   Never validated against the agent master list — any string is valid.
+- Optional **session_id** (free-text string), recording an AI CLI session
+  ID against the task. When both a `session_id` is recorded and the AI
+  standard action has a `resume_command` configured, pressing `v` on the
+  task shows a three-way dialog: Resume runs the resume command (with
+  `{session_id}` expanded), New session runs the normal AI command,
+  Cancel backs out without running anything. Recorded via
+  `flan session <id> <session-id>` (CLI) or the task edit form (TUI).
 
 ### Agents
 
@@ -157,6 +164,7 @@ status = "implemented"     # omitted when "new"
 commit = "a1b2c3d4e5f6"    # recorded when implemented
 status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status change
 assignee = "vibe"          # omitted when unassigned; free text
+session_id = "abc123"      # omitted when absent; AI session ID for resuming
 ```
 
 - Reference nodes store only the path; the label always comes from the child
@@ -351,6 +359,19 @@ Default suggestion: `./<slugified-label>`, created if missing.
   Settings on `S` and listed in Help on `?`. Additional custom commands
   retain their priority override rule, so legacy custom entries on `g`,
   `v`, or `E` keep working until they are moved into `actions`.
+- **AI session resume:** the `ai` action accepts an optional
+  `resume_command` template in addition to `command`. When the selected
+  task has a `session_id` recorded and `resume_command` is configured,
+  pressing `v` shows a "Resume session?" dialog with three choices:
+  Resume runs `resume_command` (typically something like
+  `vibe --resume {session_id}`), New session runs the normal `command`
+  (typically starting a fresh session to pick up the task), and Cancel
+  (or Escape) backs out without running anything. The `{session_id}`
+  placeholder is available in all command templates (standard actions and
+  custom commands); it expands to the selected task's recorded session
+  ID, or an empty string for folders and tasks without one. Session IDs
+  are recorded via `flan session <id> <session-id>` (omit the session ID
+  to clear) or the task edit form.
 - **Additional custom command keybindings:** the user can define their own
   keys in the user-level config (`commands` list in
   `~/.config/flan/config.json` — same file, same user-level-only rule as
@@ -358,7 +379,8 @@ Default suggestion: `./<slugified-label>`, created if missing.
   files). Each entry has a `key` (any Textual key name), a `command`
   template, a `terminal` flag, an optional
   `description`, and an optional `close_on_exit` flag. Pressing the key
-  expands `{id}`, `{short_id}`, `{path}` and `{label}` (shell-quoted, single
+  expands `{id}`, `{short_id}`, `{path}`, `{label}` and `{session_id}`
+  (shell-quoted, single
   pass, so values are never re-expanded) against the selected item —
   `{path}` being the nearest ancestor folder with a filesystem path, the
   same resolution `o` uses — then either opens the detected terminal in
@@ -485,6 +507,7 @@ boundary checks apply:
 | `flan show <id> [--json]` | Full task detail |
 | `flan implement <id> <commit>` | Set status `implemented`, recording the commit hash |
 | `flan restart <id>` | Return to `new` (preserves the commit hash) |
+| `flan session <id> [session-id]` | Record an AI session ID on a task; omit the session ID to clear it |
 
 - Task IDs accept git-style short prefixes (8 hex chars); ambiguous
   prefixes are refused with the candidate list.

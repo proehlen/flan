@@ -4,6 +4,8 @@ Provides the input dialogs used by the TUI editing actions:
 - TextPromptModal: single-line text prompt (labels, paths).
 - TaskFormModal: add/edit form for tasks (label, description, target date).
 - ConfirmModal: yes/no confirmation for destructive actions.
+- ResumeSessionModal: three-way Resume / New session / Cancel choice when
+  the AI action finds a recorded session ID on the selected task.
 - MessageModal: scrollable message display (e.g. boundary conflict lists).
 - DependencyPickerModal: fuzzy picker over same-file task labels.
 - DirectoryPickerModal: navigable mini file explorer for choosing a directory.
@@ -132,6 +134,7 @@ class TaskFormResult:
     target_date: date | None
     status: TaskStatus
     assignee: str | None
+    session_id: str | None
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
@@ -253,6 +256,7 @@ TaskFormModal.wide #buttons Button {
         target_date: str = "",
         status: TaskStatus = TaskStatus.NEW,
         assignee: str | None = None,
+        session_id: str = "",
         agents: list[Agent] | None = None,
     ) -> None:
         super().__init__()
@@ -263,6 +267,7 @@ TaskFormModal.wide #buttons Button {
         self._target_date = target_date
         self._status = status
         self._assignee = assignee
+        self._session_id = session_id
         self._agents = agents or []
 
     def compose(self) -> ComposeResult:
@@ -322,6 +327,12 @@ TaskFormModal.wide #buttons Button {
                                 value=current_assignee,
                                 id="assignee",
                             )
+                    yield Label("AI session ID (optional)")
+                    yield Input(
+                        value=self._session_id,
+                        placeholder="e.g. abc123-def456 (for resuming)",
+                        id="session-id",
+                    )
                     yield Label("", id="error")
                     with Horizontal(id="buttons"):
                         yield Button("Save", id="save", variant="primary")
@@ -372,8 +383,12 @@ TaskFormModal.wide #buttons Button {
         assignee = (
             None if raw_assignee == self._UNASSIGNED else str(raw_assignee)
         )
+        session_id = self.query_one("#session-id", Input).value.strip() or None
         self.dismiss(
-            TaskFormResult(label, description, begin_date, target_date, status, assignee)
+            TaskFormResult(
+                label, description, begin_date, target_date, status, assignee,
+                session_id,
+            )
         )
 
     def action_cancel(self) -> None:
@@ -466,6 +481,61 @@ FolderDeleteModal { align: center middle; }
             self.dismiss(FolderDeleteResult.DISSOLVE)
         elif event.button.id == "delete":
             self.dismiss(FolderDeleteResult.DELETE)
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ResumeSessionResult(StrEnum):
+    """The user's choice in a ResumeSessionModal."""
+
+    RESUME = "resume"
+    NEW_SESSION = "new_session"
+
+
+class ResumeSessionModal(ModalScreen[ResumeSessionResult | None]):
+    """Three-way choice when the AI action finds a recorded session ID.
+
+    Options:
+    - Resume: run the configured resume command with the recorded session ID.
+    - New session: run the normal AI command, starting a fresh session.
+    - Cancel: back out entirely — no command runs (Escape also cancels).
+
+    Returns ResumeSessionResult.RESUME, ResumeSessionResult.NEW_SESSION,
+    or None if cancelled. Cancel is focused by default (safe default).
+    """
+
+    CSS = DIALOG_CSS + """
+ResumeSessionModal { align: center middle; }
+"""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, message: str) -> None:
+        super().__init__()
+        self._title = title
+        self._message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self._title, id="title")
+            yield Static(self._message)
+            with Horizontal(id="buttons"):
+                yield Button("Resume", id="resume", variant="primary")
+                yield Button("New session", id="new-session")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        # Safe default: focus the cancel button.
+        self.query_one("#cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "resume":
+            self.dismiss(ResumeSessionResult.RESUME)
+        elif event.button.id == "new-session":
+            self.dismiss(ResumeSessionResult.NEW_SESSION)
         else:
             self.dismiss(None)
 
@@ -1005,7 +1075,13 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             (
                 spec.key,
                 f"{spec.label} command — set in Settings (S); "
-                "unconfigured keys show a toast",
+                "unconfigured keys show a toast"
+                + (
+                    "; asks \"Resume session?\" when the task has a "
+                    "session ID and a resume command is configured"
+                    if spec.name == "ai"
+                    else ""
+                ),
             )
             for spec in STANDARD_ACTIONS
         ],
@@ -1202,9 +1278,9 @@ SettingsModal #dialog {
                     with VerticalScroll(classes="settings-pane"):
                         yield Label(
                             "Fixed keys with user-configured commands. Placeholders "
-                            "{id}, {short_id}, {path} and {label} expand like custom "
-                            "commands; an empty command leaves the action "
-                            "unconfigured.",
+                            "{id}, {short_id}, {path}, {label} and {session_id} "
+                            "expand like custom commands; an empty command leaves "
+                            "the action unconfigured.",
                             id="actions-hint",
                         )
                         for spec in STANDARD_ACTIONS:
@@ -1232,6 +1308,25 @@ SettingsModal #dialog {
                                     ),
                                     id=f"action-{spec.name}-close",
                                 )
+                            if spec.name == "ai":
+                                yield Label(
+                                    "Resume command (optional) — offered as "
+                                    "\"Resume session?\" when the task has a "
+                                    "session ID recorded",
+                                    classes="action-label",
+                                )
+                                with Horizontal(classes="action-row"):
+                                    yield Input(
+                                        value=(
+                                            action.resume_command
+                                            if action and action.resume_command
+                                            else ""
+                                        ),
+                                        placeholder=(
+                                            "e.g. vibe --resume {session_id}"
+                                        ),
+                                        id="action-ai-resume-command",
+                                    )
                 with TabPane("Custom commands", id="commands-pane"):
                     with VerticalScroll(classes="settings-pane"):
                         yield OptionList(id="commands", markup=False)
@@ -1242,7 +1337,8 @@ SettingsModal #dialog {
                         yield Label("", id="cmd-error")
                         yield Label(
                             "Each entry runs on a keypress; {id}, {short_id}, "
-                            "{path} and {label} expand to the selected item, "
+                            "{path}, {label} and {session_id} expand to the "
+                            "selected item, "
                             "shell-quoted (do not add your own quotes around them). "
                             "{path} is the nearest real folder, like the o key. "
                             "Custom keys override built-in bindings. Stored in your "
@@ -1413,8 +1509,9 @@ SettingsModal #dialog {
             self._save_all()
         elif event.input.id in ("form-key", "form-command", "form-description"):
             self._save_form()
-        elif event.input.id.startswith("action-") and event.input.id.endswith(
-            "-command"
+        elif event.input.id.startswith("action-") and (
+            event.input.id.endswith("-command")
+            or event.input.id.endswith("-resume-command")
         ):
             self._save_all()
 
@@ -1426,6 +1523,12 @@ SettingsModal #dialog {
             ).value.strip()
             if not command:
                 continue
+            resume_command: str | None = None
+            if spec.name == "ai":
+                raw_resume = self.query_one(
+                    "#action-ai-resume-command", Input
+                ).value.strip()
+                resume_command = raw_resume or None
             actions[spec.name] = ActionConfig(
                 command=command,
                 terminal=self.query_one(
@@ -1434,6 +1537,7 @@ SettingsModal #dialog {
                 close_on_exit=self.query_one(
                     f"#action-{spec.name}-close", Checkbox
                 ).value,
+                resume_command=resume_command,
             )
         self.dismiss(
             SettingsResult(

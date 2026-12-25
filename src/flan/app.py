@@ -22,12 +22,14 @@ Key bindings (press ? in the TUI for a full help dialog):
 - o: open a terminal in the nearest real folder's directory (walks up the tree)
 - g: git tool          v: AI CLI          E: file explorer
   (standard actions with user-configured commands; unconfigured actions show
-  a toast). R: refresh folder status lines; S: settings
+  a toast). When the AI action has a resume command configured and the
+  selected task has a session ID recorded, v asks "Resume session?" first.
+  R: refresh folder status lines; S: settings
 - Custom command keys: additional user-defined keybindings from the
   user-level config (~/.config/flan/config.json, "commands" list — see
   config.py). Each runs a shell command template with
-  {id}/{short_id}/{path}/{label} placeholders against the selected item,
-  either inside a new terminal in {path} or
+  {id}/{short_id}/{path}/{label}/{session_id} placeholders against the
+  selected item, either inside a new terminal in {path} or
   detached. Custom keys override built-in bindings; ? lists them.
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
@@ -158,6 +160,8 @@ from flan.modals import (
     FolderDeleteResult,
     HelpModal,
     MessageModal,
+    ResumeSessionModal,
+    ResumeSessionResult,
     SettingsModal,
     SettingsResult,
     TaskFormModal,
@@ -249,6 +253,7 @@ def _task_state(task: Task) -> tuple:
         task.status_changed_at,
         tuple(task.depends_on),
         task.assignee,
+        task.session_id,
     )
 
 
@@ -813,6 +818,8 @@ class FlanApp(App):
                 text.append(f"\nAssignee: {agent.name} ({task.assignee})")
             else:
                 text.append(f"\nAssignee: {task.assignee}")
+        if task.session_id is not None:
+            text.append(f"\nSession ID: {task.session_id}")
         if task.status_changed_at is not None:
             text.append(f"\nStatus changed: {task.status_changed_at.isoformat()}")
         if task.commit:
@@ -1369,6 +1376,7 @@ class FlanApp(App):
                     begin_date=result.begin_date,
                     target_date=result.target_date,
                     assignee=result.assignee,
+                    session_id=result.session_id,
                 )
                 if result.status != TaskStatus.NEW:
                     task = set_task_status(fresh, task.id, result.status)
@@ -1382,6 +1390,7 @@ class FlanApp(App):
                     begin_date=result.begin_date,
                     target_date=result.target_date,
                     assignee=result.assignee,
+                    session_id=result.session_id,
                 )
                 if result.status != task.status:
                     task = set_task_status(fresh, task_id, result.status)
@@ -1506,6 +1515,7 @@ class FlanApp(App):
                     ),
                     status=task.status,
                     assignee=task.assignee,
+                    session_id=task.session_id or "",
                     agents=list(view.flan_file.agents.values()),
                 ),
                 lambda result: self._on_task_form(
@@ -2195,7 +2205,13 @@ class FlanApp(App):
         self._run_standard_action("git")
 
     def action_ai(self) -> None:
-        """Run the configured AI CLI command (key: v)."""
+        """Run the configured AI CLI command (key: v).
+
+        When the selected task has a recorded ``session_id`` and the AI
+        action has a ``resume_command`` configured, shows a three-way
+        dialog first: Resume runs the resume command, New session runs
+        the normal command, Cancel backs out entirely.
+        """
         self._run_standard_action("ai")
 
     def action_explorer(self) -> None:
@@ -2211,11 +2227,56 @@ class FlanApp(App):
         if action is None:
             self.notify(f"{spec.label} not yet configured", severity="warning")
             return
+
+        # AI action: offer to resume an existing session when both a
+        # session_id is recorded on the selected task and a resume command
+        # is configured.
+        if name == "ai" and action.resume_command:
+            view = self._selected()
+            if (
+                view is not None
+                and view.is_task
+                and view.task is not None
+                and view.task.session_id
+            ):
+                self.push_screen(
+                    ResumeSessionModal(
+                        "Resume session",
+                        f"Task '{view.label}' has a recorded session:\n"
+                        f"{view.task.session_id}",
+                    ),
+                    lambda result: self._on_resume_choice(result, action),
+                )
+                return
+
         self._run_command(
             action.command,
             terminal=action.terminal,
             close_on_exit=action.close_on_exit,
         )
+
+    def _on_resume_choice(
+        self, result: ResumeSessionResult | None, action: ActionConfig
+    ) -> None:
+        """Handle the resume-session dialog choice for the AI action.
+
+        RESUME runs the configured resume command, NEW_SESSION runs the
+        normal command, and None (Cancel or Escape) backs out entirely
+        without running anything. ``_run_command`` re-resolves the current
+        selection, which cannot change while the modal is open.
+        """
+        if result == ResumeSessionResult.RESUME and action.resume_command:
+            self._run_command(
+                action.resume_command,
+                terminal=action.terminal,
+                close_on_exit=action.close_on_exit,
+            )
+        elif result == ResumeSessionResult.NEW_SESSION:
+            self._run_command(
+                action.command,
+                terminal=action.terminal,
+                close_on_exit=action.close_on_exit,
+            )
 
     def _builtin_keys(self) -> set[str]:
         """All keys bound by built-in bindings (app and tree, inherited)."""
@@ -2312,9 +2373,12 @@ class FlanApp(App):
     ) -> None:
         """Expand and run a command against the selected item.
 
-        ``{id}``, ``{short_id}``, ``{label}``, and ``{path}`` expand against
-        the selection; ``{path}`` is the nearest ancestor folder with a
-        filesystem path, using the same resolution as the ``o`` key.
+        ``{id}``, ``{short_id}``, ``{label}``, ``{path}``, and
+        ``{session_id}`` expand against the selection; ``{path}`` is the
+        nearest ancestor folder with a filesystem path, using the same
+        resolution as the ``o`` key. ``{session_id}`` expands to the
+        selected task's recorded AI session ID (empty for folders or
+        tasks without one).
         """
         view = self._selected()
         if view is None:
@@ -2330,12 +2394,18 @@ class FlanApp(App):
                 severity="warning",
             )
             return
+        session_id = (
+            view.task.session_id
+            if view.is_task and view.task is not None
+            else None
+        )
         expanded = expand_command(
             template,
             item_id=view.id,
             short_id=view.short_id,
             path=str(path),
             label=view.label,
+            session_id=session_id,
         )
         if terminal:
             if not path.is_dir():
@@ -2647,7 +2717,7 @@ def main() -> None:
     ``flan --help``.
     """
     args = sys.argv[1:]
-    if args and args[0] in ("list", "show", "implement", "restart"):
+    if args and args[0] in ("list", "show", "implement", "restart", "session"):
         from flan.cli import cli_main
 
         sys.exit(cli_main(args))
