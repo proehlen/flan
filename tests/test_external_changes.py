@@ -73,11 +73,12 @@ def test_task_state_captures_all_persisted_fields() -> None:
         status_changed_at=ts,
         depends_on=["dep1", "dep2"],
         assignee="vibe",
+        session_id="sess-123",
     )
     state = _task_state(t)
     assert state == (
         "Label", "Desc", None, None, TaskStatus.IMPLEMENTED, "abc123", ts,
-        ("dep1", "dep2"), "vibe",
+        ("dep1", "dep2"), "vibe", "sess-123",
     )
 
 
