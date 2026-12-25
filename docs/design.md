@@ -165,6 +165,10 @@ commit = "a1b2c3d4e5f6"    # recorded when implemented
 status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status change
 assignee = "vibe"          # omitted when unassigned; free text
 session_id = "abc123"      # omitted when absent; AI session ID for resuming
+recurrence_interval = 1    # optional; requires begin_date
+recurrence_unit = "weeks"  # "weeks" | "months" | "years"
+recurrence_anchor_day = 1  # optional; original day-of-month (months/years only)
+recurrence_spawned_id = "0194e1a2-..."  # set when successor is spawned
 ```
 
 - Reference nodes store only the path; the label always comes from the child
@@ -174,6 +178,45 @@ session_id = "abc123"      # omitted when absent; AI session ID for resuming
   flan recomputes them on any move or split.
 - Strings are escaped on write (quotes, backslashes, newlines, tabs, carriage
   returns) so any label or description round-trips through save/load.
+
+## Recurring tasks
+
+A task with `recurrence_interval` and `recurrence_unit` set is **recurring**.
+When a recurring task is marked **complete**, a successor task is automatically
+created:
+
+- **Begin date** = original's `begin_date` + interval. The schedule stays
+  anchored to the original begin date, not the completion date — completing
+  late doesn't push the schedule out.
+- **Target date** (if set) shifts by the same interval, using its own day.
+- The successor inherits: label, description, node, assignee, recurrence rule.
+- The successor starts with status `new` and **no dependencies**.
+- `recurrence_spawned_id` on the original records the successor's ID.
+
+**Recurrence requires a begin date.** The recurrence fields in the task form
+are disabled until a begin date is entered. The model validates this invariant.
+
+### Anchor day (prevents month-end drift)
+
+For `months` and `years` recurrence, `recurrence_anchor_day` stores the
+original day-of-month. Without it, Jan 31 + 1mo → Feb 28 → Mar 28 → Apr 28
+(drift). With it, Jan 31 + 1mo → Feb 28 (clamped) → Mar 31 (anchor restored)
+→ Apr 30 (clamped) → May 31. The anchor is captured when recurrence is first
+configured and inherited by all successors. Weeks don't need an anchor (7-day
+intervals never clamp).
+
+### Cycling back from complete
+
+When cycling a completed recurring task back to `new` or `implemented`:
+
+- If the successor has been **modified** (status changed from `new`, or label
+  changed), the cycle is **refused** — the user must delete the successor
+  manually first.
+- If the successor is **unmodified**, a confirmation dialog offers to delete
+  it and clear the recurrence link before applying the status change.
+
+The CLI's `flan restart` refuses to restart a completed task that has spawned
+a successor (no confirmation dialog available in the CLI).
 
 ## File discovery and the governing rule
 

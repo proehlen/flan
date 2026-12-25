@@ -97,6 +97,9 @@ def description_preview(description: str | None) -> str | None:
 def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
     """Serialize a task (plus its node label) for JSON output."""
     node = flan_file.nodes.get(task.node)
+    recurrence = None
+    if task.recurrence_interval is not None and task.recurrence_unit is not None:
+        recurrence = f"{task.recurrence_interval} {task.recurrence_unit.value}"
     return {
         "id": task.id,
         "short_id": task.id[:SHORT_ID_LENGTH],
@@ -115,6 +118,8 @@ def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
         "assignee": task.assignee,
         "session_id": task.session_id,
         "deferred": task.is_deferred(),
+        "recurrence": recurrence,
+        "recurrence_spawned_id": task.recurrence_spawned_id,
     }
 
 
@@ -216,6 +221,13 @@ def cmd_show(args: argparse.Namespace) -> int:
     print(f"Commit:         {task.commit or '-'}")
     print(f"Begin date:     {task.begin_date or '-'}")
     print(f"Target date:    {task.target_date or '-'}")
+    if task.recurrence_interval is not None and task.recurrence_unit is not None:
+        recurrence_str = f"every {task.recurrence_interval} {task.recurrence_unit.value}"
+        if task.recurrence_spawned_id:
+            recurrence_str += f" (spawned: {task.recurrence_spawned_id[:SHORT_ID_LENGTH]})"
+        print(f"Recurrence:     {recurrence_str}")
+    else:
+        print(f"Recurrence:     -")
     print(f"Depends on:     {', '.join(d[:SHORT_ID_LENGTH] for d in task.depends_on) or '-'}")
     print(f"Description:    {task.description or '-'}")
     return 0
@@ -240,6 +252,21 @@ def cmd_restart(args: argparse.Namespace) -> int:
     result = load_governing(Path(args.dir))
     flan_file = result.flan_file
     task = resolve_task_id(flan_file, args.task_id)
+
+    # Guard: refuse to restart a completed recurring task that has spawned
+    # a successor. The CLI cannot show a confirmation dialog, so the human
+    # must use the TUI to cycle back (which offers to delete the successor).
+    if (
+        task.status == TaskStatus.COMPLETE
+        and task.recurrence_spawned_id is not None
+    ):
+        successor = flan_file.tasks.get(task.recurrence_spawned_id)
+        s_label = successor.label if successor else "?"
+        raise CliError(
+            f"Cannot restart '{task.label}' — it has spawned a successor "
+            f"'{s_label}' ({task.recurrence_spawned_id[:SHORT_ID_LENGTH]}). "
+            f"Use the TUI to cycle back and delete the successor."
+        )
 
     try:
         set_task_status(flan_file, task.id, TaskStatus.NEW)

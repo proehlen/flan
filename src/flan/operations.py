@@ -11,10 +11,11 @@ Implements the operations from design.md:
 
 from __future__ import annotations
 
+import calendar
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from flan.model import (
@@ -23,6 +24,7 @@ from flan.model import (
     Node,
     NodeKind,
     NodeState,
+    RecurrenceUnit,
     Source,
     Task,
     TaskStatus,
@@ -397,10 +399,22 @@ def add_task(
     depends_on: list[str] | None = None,
     assignee: str | None = None,
     session_id: str | None = None,
+    recurrence_interval: int | None = None,
+    recurrence_unit: RecurrenceUnit | None = None,
 ) -> Task:
     """Add a task to ``node_id``. Returns the new task."""
     if node_id not in flan_file.nodes:
         raise OperationError(f"Node {node_id} not found")
+
+    # Capture anchor day from begin_date for months/years recurrence
+    anchor_day = None
+    if (
+        recurrence_interval is not None
+        and recurrence_unit is not None
+        and recurrence_unit != RecurrenceUnit.WEEKS
+        and begin_date is not None
+    ):
+        anchor_day = begin_date.day
 
     task = Task(
         id=_new_id(),
@@ -412,6 +426,9 @@ def add_task(
         depends_on=depends_on or [],
         assignee=assignee,
         session_id=session_id,
+        recurrence_interval=recurrence_interval,
+        recurrence_unit=recurrence_unit,
+        recurrence_anchor_day=anchor_day,
     )
     flan_file.tasks[task.id] = task
     _validate_after(flan_file)
@@ -456,12 +473,18 @@ def update_task(
     begin_date: date | None = None,
     assignee: str | None = None,
     session_id: str | None = None,
+    recurrence_interval: int | None = None,
+    recurrence_unit: RecurrenceUnit | None = None,
 ) -> Task:
     """Full-update a task's label, description, dates, assignee, session.
 
     Unlike ``edit_task`` (partial update), every field is replaced; pass
     None for description/begin_date/target_date/assignee/session_id to
     clear them. Returns the updated task.
+
+    When recurrence is set/changed, the anchor day is recaptured from
+    begin_date (for months/years). When recurrence is cleared, the anchor
+    day and any spawned reference are also cleared.
     """
     if task_id not in flan_file.tasks:
         raise OperationError(f"Task {task_id} not found")
@@ -475,6 +498,19 @@ def update_task(
     task.target_date = target_date
     task.assignee = assignee
     task.session_id = session_id
+    task.recurrence_interval = recurrence_interval
+    task.recurrence_unit = recurrence_unit
+
+    # Manage anchor day
+    if recurrence_interval is not None and recurrence_unit is not None:
+        if recurrence_unit != RecurrenceUnit.WEEKS and begin_date is not None:
+            task.recurrence_anchor_day = begin_date.day
+        elif recurrence_unit == RecurrenceUnit.WEEKS:
+            task.recurrence_anchor_day = None
+    else:
+        task.recurrence_anchor_day = None
+        task.recurrence_spawned_id = None
+
     _validate_after(flan_file)
     return task
 
@@ -547,6 +583,169 @@ def set_task_status(
 
     _validate_after(flan_file)
     return task
+
+
+# ---------------------------------------------------------------------------
+# Recurrence
+# ---------------------------------------------------------------------------
+
+
+def _add_interval(
+    base: date,
+    interval: int,
+    unit: RecurrenceUnit,
+    anchor_day: int | None,
+) -> date:
+    """Calculate the next date by adding ``interval`` ``unit`` to ``base``.
+
+    For weeks, simple timedelta. For months and years, the anchor day
+    (original day-of-month) is used when set, clamped to the target month's
+    last day. This prevents drift: Jan 31 + 1mo → Feb 28 → Mar 31 (not Mar 28).
+    """
+    if unit == RecurrenceUnit.WEEKS:
+        return base + timedelta(weeks=interval)
+
+    if unit == RecurrenceUnit.MONTHS:
+        total_months = base.month - 1 + interval
+        year = base.year + total_months // 12
+        month = total_months % 12 + 1
+        day = anchor_day if anchor_day is not None else base.day
+        last_day = calendar.monthrange(year, month)[1]
+        return date(year, month, min(day, last_day))
+
+    if unit == RecurrenceUnit.YEARS:
+        year = base.year + interval
+        month = base.month
+        day = anchor_day if anchor_day is not None else base.day
+        last_day = calendar.monthrange(year, month)[1]
+        return date(year, month, min(day, last_day))
+
+    raise OperationError(f"Unknown recurrence unit: {unit}")
+
+
+def is_recurrence_modified(flan_file: FlanFile, task_id: str) -> bool:
+    """Check whether a task's spawned successor has been modified.
+
+    Returns True if the successor exists and its status is no longer NEW
+    or its label differs from the original. Used to refuse cycling back
+    from complete when the successor has been touched.
+    """
+    task = flan_file.tasks.get(task_id)
+    if task is None or task.recurrence_spawned_id is None:
+        return False
+    successor = flan_file.tasks.get(task.recurrence_spawned_id)
+    if successor is None:
+        return False
+    return (
+        successor.status != TaskStatus.NEW
+        or successor.label != task.label
+    )
+
+
+def spawn_recurrence(flan_file: FlanFile, task_id: str) -> Task | None:
+    """Spawn the successor task for a recurring task being completed.
+
+    Creates a new task with the same label, description, node, assignee,
+    and recurrence rule. The successor's begin_date is calculated from the
+    original's begin_date plus the interval (using anchor day to prevent
+    drift). Target date shifts by the same interval if set. The successor
+    starts with status NEW and no dependencies.
+
+    Sets ``recurrence_spawned_id`` on the original to the successor's ID.
+
+    Returns the new successor task, or None if the task is not recurring
+    or has already spawned a successor.
+    """
+    task = flan_file.tasks.get(task_id)
+    if task is None:
+        raise OperationError(f"Task {task_id} not found")
+
+    if task.recurrence_interval is None or task.recurrence_unit is None:
+        return None
+    if task.recurrence_spawned_id is not None:
+        return None  # Already spawned
+    if task.begin_date is None:
+        raise OperationError(
+            f"Task '{task.label}' has recurrence but no begin_date"
+        )
+
+    # Calculate next dates
+    next_begin = _add_interval(
+        task.begin_date,
+        task.recurrence_interval,
+        task.recurrence_unit,
+        task.recurrence_anchor_day,
+    )
+    next_target = None
+    if task.target_date is not None:
+        # Target date shifts by the same interval but uses its own day,
+        # not the begin_date's anchor day.
+        next_target = _add_interval(
+            task.target_date,
+            task.recurrence_interval,
+            task.recurrence_unit,
+            None,  # No anchor day for target_date — use its own day
+        )
+
+    # Determine anchor day for the successor: inherit if set, otherwise
+    # capture from the original's begin_date (for months/years only).
+    anchor_day = task.recurrence_anchor_day
+    if anchor_day is None and task.recurrence_unit != RecurrenceUnit.WEEKS:
+        anchor_day = task.begin_date.day
+
+    successor = Task(
+        id=_new_id(),
+        node=task.node,
+        label=task.label,
+        description=task.description,
+        begin_date=next_begin,
+        target_date=next_target,
+        depends_on=[],  # Successor starts with no dependencies
+        status=TaskStatus.NEW,
+        assignee=task.assignee,
+        recurrence_interval=task.recurrence_interval,
+        recurrence_unit=task.recurrence_unit,
+        recurrence_anchor_day=anchor_day,
+    )
+    flan_file.tasks[successor.id] = successor
+    task.recurrence_spawned_id = successor.id
+
+    _validate_after(flan_file)
+    return successor
+
+
+def delete_successor(flan_file: FlanFile, task_id: str) -> Task | None:
+    """Delete the spawned successor of a recurring task and clear the reference.
+
+    Also clears any ``recurrence_spawned_id`` references pointing to the
+    deleted successor from other tasks (e.g., if the successor had itself
+    spawned a successor, that grandchild's predecessor link is cleaned up).
+
+    Returns the deleted successor task, or None if there was no successor.
+    """
+    task = flan_file.tasks.get(task_id)
+    if task is None:
+        raise OperationError(f"Task {task_id} not found")
+    if task.recurrence_spawned_id is None:
+        return None
+
+    successor_id = task.recurrence_spawned_id
+    successor = flan_file.tasks.get(successor_id)
+    task.recurrence_spawned_id = None
+
+    if successor is None:
+        return None
+
+    # Clear any references to the successor from other tasks
+    for t in flan_file.tasks.values():
+        if t.recurrence_spawned_id == successor_id:
+            t.recurrence_spawned_id = None
+        if successor_id in t.depends_on:
+            t.depends_on.remove(successor_id)
+
+    del flan_file.tasks[successor_id]
+    _validate_after(flan_file)
+    return successor
 
 
 def delete_task(flan_file: FlanFile, task_id: str) -> None:
@@ -918,6 +1117,10 @@ def split(
             status_changed_at=task.status_changed_at,
             assignee=task.assignee,
             session_id=task.session_id,
+            recurrence_interval=task.recurrence_interval,
+            recurrence_unit=task.recurrence_unit,
+            recurrence_anchor_day=task.recurrence_anchor_day,
+            recurrence_spawned_id=task.recurrence_spawned_id,
         )
         child_file.tasks[tid] = moved_task
 
@@ -1069,6 +1272,10 @@ def merge_back(
             status_changed_at=task.status_changed_at,
             assignee=task.assignee,
             session_id=task.session_id,
+            recurrence_interval=task.recurrence_interval,
+            recurrence_unit=task.recurrence_unit,
+            recurrence_anchor_day=task.recurrence_anchor_day,
+            recurrence_spawned_id=task.recurrence_spawned_id,
         )
 
     # Convert reference → real inline

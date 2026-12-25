@@ -58,6 +58,14 @@ class TaskStatus(StrEnum):
     COMPLETE = "complete"
 
 
+class RecurrenceUnit(StrEnum):
+    """Unit for a recurring task's interval."""
+
+    WEEKS = "weeks"
+    MONTHS = "months"
+    YEARS = "years"
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -94,6 +102,10 @@ class Task:
     status_changed_at: datetime | None = None  # UTC timestamp of last status change
     assignee: str | None = None  # free-text assignee (agent id); None = unassigned
     session_id: str | None = None  # AI session ID for resuming work on this task
+    recurrence_interval: int | None = None  # e.g. 1, 2, 3; None = not recurring
+    recurrence_unit: RecurrenceUnit | None = None  # weeks/months/years
+    recurrence_anchor_day: int | None = None  # original day-of-month; prevents drift
+    recurrence_spawned_id: str | None = None  # ID of successor spawned on completion
 
     def is_deferred(self, today: date | None = None) -> bool:
         """Whether this task is deferred (begin date is in the future).
@@ -278,6 +290,26 @@ def validate(flan_file: FlanFile) -> list[str]:
             if node.source is not None:
                 errors.append(f"Reference node {node.id} must not have a source")
 
+    # 10. Recurrence validation
+    for task in tasks.values():
+        has_interval = task.recurrence_interval is not None
+        has_unit = task.recurrence_unit is not None
+        if has_interval != has_unit:
+            errors.append(
+                f"Task {task.id} must set both recurrence_interval and "
+                f"recurrence_unit, or neither"
+            )
+        if has_interval and task.recurrence_interval is not None:
+            if task.recurrence_interval < 1:
+                errors.append(
+                    f"Task {task.id} recurrence_interval must be >= 1"
+                )
+            if task.begin_date is None:
+                errors.append(
+                    f"Task {task.id} has recurrence but no begin_date — "
+                    f"recurring tasks require a begin date"
+                )
+
     return errors
 
 
@@ -355,6 +387,14 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         d["assignee"] = task.assignee
     if task.session_id is not None:
         d["session_id"] = task.session_id
+    if task.recurrence_interval is not None:
+        d["recurrence_interval"] = task.recurrence_interval
+    if task.recurrence_unit is not None:
+        d["recurrence_unit"] = task.recurrence_unit.value
+    if task.recurrence_anchor_day is not None:
+        d["recurrence_anchor_day"] = task.recurrence_anchor_day
+    if task.recurrence_spawned_id is not None:
+        d["recurrence_spawned_id"] = task.recurrence_spawned_id
     return d
 
 
@@ -411,6 +451,14 @@ def _parse_task(d: dict[str, Any]) -> Task:
         status_changed_at=status_changed_at,
         assignee=d.get("assignee"),
         session_id=d.get("session_id"),
+        recurrence_interval=d.get("recurrence_interval"),
+        recurrence_unit=(
+            RecurrenceUnit(d["recurrence_unit"])
+            if "recurrence_unit" in d
+            else None
+        ),
+        recurrence_anchor_day=d.get("recurrence_anchor_day"),
+        recurrence_spawned_id=d.get("recurrence_spawned_id"),
     )
 
 
