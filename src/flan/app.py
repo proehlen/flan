@@ -35,6 +35,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - z: focus mode (hide completed, collapse empty folders, expand active ones)
+- /: search tasks across all loaded files (jump to result in tree)
 - i: create a first flan file (only offered when no file is found)
 - [: cycle assignee backward   ]: cycle assignee forward
 - A: manage agents (add, rename, delete)
@@ -165,6 +166,7 @@ from flan.modals import (
     MessageModal,
     ResumeSessionModal,
     ResumeSessionResult,
+    SearchModal,
     SettingsModal,
     SettingsResult,
     TaskFormModal,
@@ -483,6 +485,7 @@ class FlanApp(App):
         Binding("A", "manage_agents", "Agents", show=False),
         Binding("K", "move_task_up", "Move task up", show=False),
         Binding("J", "move_task_down", "Move task down", show=False),
+        Binding("slash", "search", "Search", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -2847,6 +2850,103 @@ class FlanApp(App):
         self._expanded_ids = expanded
         self._reload(focus_id=cursor_id)
         self.notify("Focus: open tasks only", timeout=2)
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+
+    def _collect_loaded_files(self) -> list[FlanFile]:
+        """Collect all unique FlanFile objects loaded in the view tree.
+
+        Includes the top-level file and any child files loaded through
+        reference subtrees (read-through).
+        """
+        files: list[FlanFile] = []
+        seen: set[Path] = set()
+        if self.view_root is None:
+            return files
+        stack = [self.view_root]
+        while stack:
+            view = stack.pop()
+            if view.flan_file.path not in seen:
+                seen.add(view.flan_file.path)
+                files.append(view.flan_file)
+            stack.extend(view.children)
+        return files
+
+    def action_search(self) -> None:
+        """Open the search dialog (key: /).
+
+        Searches all tasks across all loaded files (including reference
+        subtrees). Selecting a result closes the dialog, expands the
+        task's parent folders, and moves the tree cursor to the task,
+        scrolling it into view. If the task is a completed task hidden
+        behind a "show more" node, completed-task visibility is adjusted
+        so it becomes visible.
+        """
+        if not self._editing_allowed():
+            return
+        flan_files = self._collect_loaded_files()
+        if not flan_files:
+            return
+        self.push_screen(
+            SearchModal("Search tasks", flan_files),
+            self._on_search_result,
+        )
+
+    def _on_search_result(self, task_id: str | None) -> None:
+        """Handle the search dialog result: jump to the selected task."""
+        if task_id is None:
+            return
+
+        # Fast path: the task is already visible in the tree.
+        tree_node = self._index.get(task_id)
+        if tree_node is not None:
+            self._jump_to_tree_node(tree_node)
+            return
+
+        # Slow path: the task is hidden (e.g. a completed task beyond the
+        # per-folder limit). Find its parent folder, expand completed
+        # visibility for that folder, reload, then jump.
+        target_task: Task | None = None
+        for ff in self._collect_loaded_files():
+            if task_id in ff.tasks:
+                target_task = ff.tasks[task_id]
+                break
+        if target_task is None:
+            self.notify(
+                f"Task ({task_id[:8]}) not found — it may have been deleted",
+                severity="warning",
+            )
+            return
+
+        # Ensure completed tasks are visible for the parent folder.
+        parent_node_id = target_task.node
+        if self._hide_completed:
+            self._hide_completed = False
+        self._expanded_completed.add(parent_node_id)
+        self._reload(focus_id=task_id)
+
+    def _jump_to_tree_node(self, tree_node: TreeNode[ViewNode]) -> None:
+        """Expand ancestors, move cursor to the node, scroll into view.
+
+        Expansion changes are rendered asynchronously, so the cursor move
+        is deferred with ``call_after_refresh`` — otherwise the target
+        node's line number hasn't been computed yet and ``move_cursor``
+        silently no-ops.
+        """
+        tree = self.query_one("#tree", FlanTree)
+        ancestor = tree_node.parent
+        while ancestor is not None:
+            ancestor.expand()
+            ancestor = ancestor.parent
+
+        def do_move() -> None:
+            tree.focus()
+            tree.move_cursor(tree_node)
+            tree.scroll_to_node(tree_node, animate=False)
+
+        self.call_after_refresh(do_move)
 
     # ------------------------------------------------------------------
     # Quit

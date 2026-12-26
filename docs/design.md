@@ -504,6 +504,28 @@ Default suggestion: `./<slugified-label>`, created if missing.
   to fill the available vertical space; the right column stacks Begin
   date, Target date, Status, Assigned to, Save and Cancel one per row,
   sharing no rows, with the buttons stacked vertically at the bottom.
+- **Task search (`/`):** opens a modal dialog with a search input and a
+  results list. Search covers **all tasks in all loaded files** (including
+  reference subtrees read-through), regardless of completed-task visibility
+  or folder expansion state in the tree. Only tasks are searched (not
+  folders). The query is split on whitespace into terms; a task matches
+  when **every term** appears as a case-insensitive substring of **at
+  least one** task field (AND across terms, OR across fields within a
+  term). All task fields are searchable: label, description, begin/target
+  dates (ISO format), status, commit hash, assignee, session ID,
+  dependencies, recurrence fields, and the task's own ID. For example,
+  searching `foo bar` matches a task with "foo" in its label and "bar" in
+  its description; a task containing only "foo" does not match. Searching
+  `complete foo` finds completed tasks with "foo" in any other field.
+  Results update live as the user types (150ms debounce for
+  responsiveness) and show the task label with its short ID. `j`/`k` and
+  up/down arrows navigate results; Enter jumps to the highlighted task —
+  the dialog closes, all parent folders expand, the tree cursor moves to
+  the task, and the tree scrolls it into view. If the task is a completed
+  task hidden behind a "show more" node, completed-task visibility is
+  adjusted (the parent folder is added to the expanded-completed set) so
+  the task becomes visible before the jump. Escape cancels without
+  changing the tree.
 - **Focus mode (`z`):** a single keypress that hides all completed tasks
   (same as `H` cycling to "hidden"), collapses every folder whose subtree
   has zero non-completed, non-deferred tasks (`open_count == 0`), and

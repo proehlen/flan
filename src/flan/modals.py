@@ -10,6 +10,7 @@ Provides the input dialogs used by the TUI editing actions:
 - DependencyPickerModal: fuzzy picker over same-file task labels.
 - DirectoryPickerModal: navigable mini file explorer for choosing a directory.
 - AgentManagementModal: add / rename / delete agents in the master list.
+- SearchModal: live task search across all loaded files with jump-to-task.
 - SettingsModal: user-level settings (folder status command, standard
   action commands, and custom command keybindings).
 - HelpModal: scrollable keybinding reference with descriptions.
@@ -28,6 +29,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widgets import (
     Button,
     Checkbox,
@@ -44,7 +46,8 @@ from textual.widgets.option_list import Option
 
 from flan.config import ActionConfig, STANDARD_ACTIONS, Command
 from flan.folderstatus import DEFAULT_STATUS_COMMAND
-from flan.model import Agent, RecurrenceUnit, Task, TaskStatus
+from flan.model import Agent, FlanFile, RecurrenceUnit, Task, TaskStatus
+from flan.search import search_tasks
 
 DIALOG_CSS = """
 #dialog {
@@ -1115,6 +1118,179 @@ AgentManagementModal { align: center middle; }
         self.dismiss(dict(self._agents))
 
 
+class SearchModal(ModalScreen[str | None]):
+    """Live task search across all loaded flan files.
+
+    Type search terms (space-separated) in the input; the results list
+    updates as you type (debounced for responsiveness). A task matches
+    when every term appears as a case-insensitive substring of at least
+    one task field — all fields are searched, including dates, status,
+    commit, and assignee.
+
+    - Up/Down: navigate results (works while typing in the input)
+    - Tab: switch focus between the input and the results list
+    - j/k: navigate results (when the results list has focus)
+    - Enter: jump to the highlighted task in the tree (dismisses with
+      the task ID)
+    - Escape: cancel (dismisses with None)
+
+    Results show the task label with its short ID. Debouncing (150ms)
+    keeps the UI responsive during fast typing without sacrificing
+    live feedback.
+
+    Note: j/k are typed as characters while the search input has focus
+    (standard Textual behavior — printable keys go to the focused
+    Input). Press Tab to move focus to the results list for vim-style
+    j/k navigation. Up/Down arrows work regardless of focus.
+    """
+
+    CSS = DIALOG_CSS + """
+SearchModal { align: center middle; }
+#results {
+    height: auto;
+    max-height: 20;
+    margin: 1 0;
+    border: solid $secondary;
+}
+#hint {
+    color: $text-muted;
+}
+#count {
+    color: $text-muted;
+}
+"""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("tab", "toggle_focus", "Toggle focus", show=False),
+        Binding("j", "move_down", "Down", show=False),
+        Binding("k", "move_up", "Up", show=False),
+        Binding("down", "move_down", "Down", show=False),
+        Binding("up", "move_up", "Up", show=False),
+    ]
+
+    # Debounce interval (seconds) for live search updates.
+    SEARCH_DEBOUNCE = 0.15
+
+    def __init__(self, title: str, flan_files: list[FlanFile]) -> None:
+        super().__init__()
+        self._title = title
+        self._flan_files = flan_files
+        self._results: list[Task] = []
+        self._search_timer: Timer | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(self._title, id="title")
+            yield Input(placeholder="Search tasks...", id="query")
+            yield OptionList(id="results")
+            yield Label("", id="count")
+            yield Label(
+                "Enter: jump · ↑/↓: navigate · Tab: switch focus (j/k) · Escape: cancel",
+                id="hint",
+            )
+
+    def on_mount(self) -> None:
+        self.query_one("#query", Input).focus()
+
+    def on_unmount(self) -> None:
+        if self._search_timer is not None:
+            self._search_timer.stop()
+
+    # -- search -------------------------------------------------------------
+
+    def _schedule_search(self) -> None:
+        """Debounce: cancel any pending search and schedule a new one."""
+        if self._search_timer is not None:
+            self._search_timer.stop()
+        query = self.query_one("#query", Input).value
+        self._search_timer = self.set_timer(
+            self.SEARCH_DEBOUNCE, lambda: self._run_search(query)
+        )
+
+    def _run_search(self, query: str) -> None:
+        """Execute the search and rebuild the results list."""
+        self._results = search_tasks(self._flan_files, query)
+        option_list = self.query_one("#results", OptionList)
+        option_list.clear_options()
+        for task in self._results:
+            option_list.add_option(
+                Option(f"{task.label} ({task.id[:8]})", id=task.id)
+            )
+        count_label = self.query_one("#count", Label)
+        if query.strip():
+            n = len(self._results)
+            count_label.update(f"{n} result{'s' if n != 1 else ''}")
+        else:
+            count_label.update("")
+        if option_list.option_count:
+            option_list.highlighted = 0
+
+    # -- navigation -----------------------------------------------------------
+
+    def _move_highlight(self, delta: int) -> None:
+        option_list = self.query_one("#results", OptionList)
+        if not option_list.option_count:
+            return
+        current = option_list.highlighted
+        start = current if current is not None else (-1 if delta > 0 else 0)
+        option_list.highlighted = max(
+            0, min(start + delta, option_list.option_count - 1)
+        )
+
+    # -- message handlers ---------------------------------------------------
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "query":
+            self._schedule_search()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        # Enter in the query input: jump to the highlighted result.
+        if event.input.id == "query":
+            self._select_highlighted()
+
+    def on_option_list_option_selected(
+        self, event: OptionList.OptionSelected
+    ) -> None:
+        # Enter / click while the results list itself has focus.
+        if event.option_id is not None:
+            self.dismiss(str(event.option_id))
+
+    def _select_highlighted(self) -> None:
+        """Dismiss with the highlighted result's task ID, if any."""
+        option_list = self.query_one("#results", OptionList)
+        highlighted = option_list.highlighted_option
+        if highlighted is not None and highlighted.id is not None:
+            self.dismiss(str(highlighted.id))
+
+    # -- actions -------------------------------------------------------------
+
+    def action_move_up(self) -> None:
+        self._move_highlight(-1)
+
+    def action_move_down(self) -> None:
+        self._move_highlight(1)
+
+    def action_toggle_focus(self) -> None:
+        """Switch focus between the query input and the results list.
+
+        The input has focus initially for immediate typing. Tab moves
+        focus to the results list, where j/k navigate (printable keys
+        are consumed by the Input while it has focus, so j/k only work
+        as navigation when the results list is focused). Tab again
+        returns focus to the input.
+        """
+        query = self.query_one("#query", Input)
+        results = self.query_one("#results", OptionList)
+        if self.focused is query:
+            results.focus()
+        else:
+            query.focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 # Help text: organized into categories with clear descriptions.
 # Each entry is (key, description). Categories are separated by headers.
 HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
@@ -1126,6 +1302,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("h / ←", "Collapse folder, or move to parent if collapsed"),
             ("l / →", "Expand folder, or move to first child if expanded"),
             ("Enter", "Select item / toggle folder expansion"),
+            ("/", "Search tasks across all files (jump to result)"),
         ],
     ),
     (
