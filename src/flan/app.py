@@ -35,6 +35,8 @@ Key bindings (press ? in the TUI for a full help dialog):
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - z: focus mode (hide completed, collapse empty folders, expand active ones)
+- /: search tasks across all loaded files (jump to result in tree)
+- G: go to task by ID (full UUID or short prefix)
 - i: create a first flan file (only offered when no file is found)
 - [: cycle assignee backward   ]: cycle assignee forward
 - A: manage agents (add, rename, delete)
@@ -165,6 +167,8 @@ from flan.modals import (
     MessageModal,
     ResumeSessionModal,
     ResumeSessionResult,
+    SearchModal,
+    SearchResult,
     SettingsModal,
     SettingsResult,
     TaskFormModal,
@@ -483,6 +487,8 @@ class FlanApp(App):
         Binding("A", "manage_agents", "Agents", show=False),
         Binding("K", "move_task_up", "Move task up", show=False),
         Binding("J", "move_task_down", "Move task down", show=False),
+        Binding("slash", "search", "Search", show=False),
+        Binding("G", "goto_id", "Go to ID", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -530,6 +536,10 @@ class FlanApp(App):
         # Standard action commands and additional user-defined keybindings.
         self._actions: dict[str, ActionConfig] = {}
         self._custom_commands: list[Command] = []
+        # Search dialog state: retained across invocations within a session
+        # so the user can refine or pick a different result without retyping.
+        self._last_search_query: str = ""
+        self._last_search_highlighted_id: str | None = None
 
     def compose(self) -> ComposeResult:
         with MainContainer(id="main"):
@@ -2847,6 +2857,182 @@ class FlanApp(App):
         self._expanded_ids = expanded
         self._reload(focus_id=cursor_id)
         self.notify("Focus: open tasks only", timeout=2)
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+
+    def _collect_loaded_files(self) -> list[FlanFile]:
+        """Collect all unique FlanFile objects loaded in the view tree.
+
+        Includes the top-level file and any child files loaded through
+        reference subtrees (read-through).
+        """
+        files: list[FlanFile] = []
+        seen: set[Path] = set()
+        if self.view_root is None:
+            return files
+        stack = [self.view_root]
+        while stack:
+            view = stack.pop()
+            if view.flan_file.path not in seen:
+                seen.add(view.flan_file.path)
+                files.append(view.flan_file)
+            stack.extend(view.children)
+        return files
+
+    def action_search(self) -> None:
+        """Open the search dialog (key: /).
+
+        Searches all tasks across all loaded files (including reference
+        subtrees). Selecting a result closes the dialog, expands the
+        task's parent folders, and moves the tree cursor to the task,
+        scrolling it into view. If the task is a completed task hidden
+        behind a "show more" node, completed-task visibility is adjusted
+        so it becomes visible.
+
+        The previous query and highlighted selection are restored, so
+        reopening the dialog lets the user pick a different result
+        without retyping.
+        """
+        if not self._editing_allowed():
+            return
+        flan_files = self._collect_loaded_files()
+        if not flan_files:
+            return
+        self.push_screen(
+            SearchModal(
+                "Search tasks",
+                flan_files,
+                initial_query=self._last_search_query,
+                initial_highlighted_id=self._last_search_highlighted_id,
+            ),
+            self._on_search_result,
+        )
+
+    def _on_search_result(self, result: SearchResult) -> None:
+        """Handle the search dialog result: save state, jump to task."""
+        # Always persist the UI state for the next invocation, whether
+        # the user selected a result or cancelled.
+        self._last_search_query = result.query
+        self._last_search_highlighted_id = result.highlighted_id
+
+        if result.task_id is not None:
+            self._jump_to_task(result.task_id)
+
+    def _jump_to_tree_node(self, tree_node: TreeNode[ViewNode]) -> None:
+        """Expand ancestors, move cursor to the node, scroll into view.
+
+        Expansion changes are rendered asynchronously, so the cursor move
+        is deferred with ``call_after_refresh`` — otherwise the target
+        node's line number hasn't been computed yet and ``move_cursor``
+        silently no-ops.
+        """
+        tree = self.query_one("#tree", FlanTree)
+        ancestor = tree_node.parent
+        while ancestor is not None:
+            ancestor.expand()
+            ancestor = ancestor.parent
+
+        def do_move() -> None:
+            tree.focus()
+            tree.move_cursor(tree_node)
+            tree.scroll_to_node(tree_node, animate=False)
+
+        self.call_after_refresh(do_move)
+
+    # ------------------------------------------------------------------
+    # Go to ID
+    # ------------------------------------------------------------------
+
+    def _resolve_task_id(self, prefix: str) -> str | None:
+        """Resolve a full or short (prefix) task ID across all loaded files.
+
+        Returns the full task ID, or None after notifying on no match or
+        ambiguous prefix.
+        """
+        prefix = prefix.strip()
+        if not prefix:
+            return None
+        matches: list[tuple[str, str]] = []  # (task_id, label)
+        for ff in self._collect_loaded_files():
+            for task in ff.tasks.values():
+                if task.id.startswith(prefix):
+                    matches.append((task.id, task.label))
+        if not matches:
+            self.notify(
+                f"No task matching '{prefix}'", severity="warning"
+            )
+            return None
+        if len(matches) > 1:
+            ids = ", ".join(tid[:8] for tid, _ in matches[:5])
+            extra = f" (+{len(matches) - 5} more)" if len(matches) > 5 else ""
+            self.notify(
+                f"Ambiguous ID '{prefix}': {ids}{extra}",
+                severity="error",
+                timeout=8,
+            )
+            return None
+        return matches[0][0]
+
+    def action_goto_id(self) -> None:
+        """Open a prompt to navigate directly to a task by ID (key: G).
+
+        Accepts a full UUID or a short prefix (git-style). The prefix is
+        resolved across all loaded files; ambiguous prefixes are refused
+        with the candidate list. On success, the tree jumps to the task
+        using the same logic as search result selection.
+        """
+        if not self._editing_allowed():
+            return
+        self.push_screen(
+            TextPromptModal("Go to task ID", "Full or short task ID"),
+            self._on_goto_id,
+        )
+
+    def _on_goto_id(self, raw: str | None) -> None:
+        """Handle the go-to-ID prompt result."""
+        if raw is None:
+            return
+        task_id = self._resolve_task_id(raw)
+        if task_id is not None:
+            self._jump_to_task(task_id)
+
+    def _jump_to_task(self, task_id: str) -> None:
+        """Jump the tree cursor to a task by ID, handling hidden tasks.
+
+        Shared by search result selection and go-to-ID. If the task is
+        already visible in the tree, expands ancestors and moves the
+        cursor. If hidden (e.g. completed task beyond the per-folder
+        limit), adjusts completed-task visibility and reloads first.
+        """
+        # Fast path: the task is already visible in the tree.
+        tree_node = self._index.get(task_id)
+        if tree_node is not None:
+            self._jump_to_tree_node(tree_node)
+            return
+
+        # Slow path: the task is hidden (e.g. a completed task beyond the
+        # per-folder limit). Find its parent folder, expand completed
+        # visibility for that folder, reload, then jump.
+        target_task: Task | None = None
+        for ff in self._collect_loaded_files():
+            if task_id in ff.tasks:
+                target_task = ff.tasks[task_id]
+                break
+        if target_task is None:
+            self.notify(
+                f"Task ({task_id[:8]}) not found — it may have been deleted",
+                severity="warning",
+            )
+            return
+
+        # Ensure completed tasks are visible for the parent folder.
+        parent_node_id = target_task.node
+        if self._hide_completed:
+            self._hide_completed = False
+        self._expanded_completed.add(parent_node_id)
+        self._reload(focus_id=task_id)
 
     # ------------------------------------------------------------------
     # Quit
