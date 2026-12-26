@@ -7,6 +7,7 @@ Subcommands (bare ``flan`` still launches the TUI):
 - ``flan implement`` — mark a task implemented, recording a commit hash
 - ``flan restart``   — return a task to new (preserves the commit hash)
 - ``flan session``   — record or clear an AI session ID on a task
+- ``flan import``    — bulk-import tasks from a JSON file
 
 The session ID enables the TUI's "Resume session?" prompt: when the AI
 standard action has a ``resume_command`` configured and the selected task
@@ -28,6 +29,7 @@ import sys
 from pathlib import Path
 
 from flan.discovery import DiscoveryError, discover
+from flan.importer import ImportError, import_tasks, parse_import_file
 from flan.model import FlanFile, Node, Task, TaskStatus, ValidationError
 from flan.operations import (
     OperationError,
@@ -297,11 +299,47 @@ def cmd_session(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_import(args: argparse.Namespace) -> int:
+    result = load_governing(Path(args.dir))
+    flan_file = result.flan_file
+    target_node = result.matched_node
+
+    try:
+        specs = parse_import_file(Path(args.file))
+    except ImportError as e:
+        raise CliError(str(e)) from e
+
+    if not specs:
+        print("No tasks in import file.")
+        return 0
+
+    try:
+        import_result = import_tasks(flan_file, target_node.id, specs)
+        save_file(flan_file)
+    except ImportError as e:
+        raise CliError(str(e)) from e
+    except OperationError as e:
+        raise CliError(str(e)) from e
+    except ValidationError as e:
+        raise CliError(f"Import failed validation: {e}") from e
+
+    node_label = target_node.label
+    print(
+        f"Imported {len(import_result.tasks)} task(s) into "
+        f"'{node_label}' ({target_node.id[:SHORT_ID_LENGTH]}):"
+    )
+    for task in import_result.tasks:
+        print(f"  {task.id[:SHORT_ID_LENGTH]}  {task.label}")
+    for warning in import_result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Parser and entry point
 # ---------------------------------------------------------------------------
 
-CLI_COMMANDS = ("list", "show", "implement", "restart", "session")
+CLI_COMMANDS = ("list", "show", "implement", "restart", "session", "import")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -379,6 +417,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to discover the governing flan file from.",
     )
     p_session.set_defaults(func=cmd_session)
+
+    p_import = subparsers.add_parser(
+        "import",
+        help="Import tasks from a JSON file into the matched node. "
+        "See docs/import-format.md for the file format.",
+    )
+    p_import.add_argument("file", help="Path to the JSON import file.")
+    p_import.add_argument(
+        "--dir",
+        default=".",
+        help="Directory to discover the governing flan file from. "
+        "Tasks are added to the node matched from this directory.",
+    )
+    p_import.set_defaults(func=cmd_import)
 
     return parser
 

@@ -307,3 +307,130 @@ def test_list_json_keeps_full_description(
     assert code == 0
     data = json.loads(out)
     assert data["tasks"][0]["description"] == full
+
+
+# ---------------------------------------------------------------------------
+# import
+# ---------------------------------------------------------------------------
+
+
+def test_import_adds_tasks_to_matched_node(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    import_file = tmp_path / "tasks.json"
+    import_file.write_text(
+        json.dumps([
+            {"label": "Imported A", "description": "First"},
+            {"label": "Imported B"},
+        ]),
+        encoding="utf-8",
+    )
+
+    code, out, _ = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(project)]
+    )
+    assert code == 0
+    assert "Imported 2 task(s)" in out
+    assert "Imported A" in out
+    assert "Imported B" in out
+
+    loaded = load(project / "flan.toml")
+    labels = {t.label for t in loaded.tasks.values()}
+    assert {"Imported A", "Imported B"} <= labels
+    # Original tasks still present
+    assert {"Fix login bug", "Write docs"} <= labels
+
+
+def test_import_with_dependencies(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    import_file = tmp_path / "tasks.json"
+    import_file.write_text(
+        json.dumps([
+            {"label": "Dependent", "depends_on": ["Prerequisite"]},
+            {"label": "Prerequisite"},
+        ]),
+        encoding="utf-8",
+    )
+
+    code, out, err = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(project)]
+    )
+    assert code == 0
+
+    loaded = load(project / "flan.toml")
+    dependent = next(t for t in loaded.tasks.values() if t.label == "Dependent")
+    prerequisite = next(t for t in loaded.tasks.values() if t.label == "Prerequisite")
+    assert dependent.depends_on == [prerequisite.id]
+
+
+def test_import_unknown_dependency_warns(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    import_file = tmp_path / "tasks.json"
+    import_file.write_text(
+        json.dumps([{"label": "T", "depends_on": ["Ghost"]}]),
+        encoding="utf-8",
+    )
+
+    code, out, err = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(project)]
+    )
+    assert code == 0
+    assert "not found" in err
+
+    loaded = load(project / "flan.toml")
+    task = next(t for t in loaded.tasks.values() if t.label == "T")
+    assert task.depends_on == []
+
+
+def test_import_invalid_json(project: Path, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    import_file = tmp_path / "bad.json"
+    import_file.write_text("{invalid", encoding="utf-8")
+
+    code, _, err = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(project)]
+    )
+    assert code == 1
+    assert "Invalid JSON" in err
+
+
+def test_import_missing_label(project: Path, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    import_file = tmp_path / "bad.json"
+    import_file.write_text('[{"description": "no label"}]', encoding="utf-8")
+
+    code, _, err = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(project)]
+    )
+    assert code == 1
+    assert "label" in err
+
+
+def test_import_missing_file(project: Path, capsys: pytest.CaptureFixture) -> None:
+    code, _, err = run_cli(
+        capsys, ["import", "/nonexistent/tasks.json", "--dir", str(project)]
+    )
+    assert code == 1
+    assert "Cannot read" in err
+
+
+def test_import_empty_array(project: Path, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    import_file = tmp_path / "empty.json"
+    import_file.write_text("[]", encoding="utf-8")
+
+    code, out, _ = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(project)]
+    )
+    assert code == 0
+    assert "No tasks" in out
+
+
+def test_import_no_flan_file(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    import_file = tmp_path / "tasks.json"
+    import_file.write_text('[{"label": "T"}]', encoding="utf-8")
+
+    code, _, err = run_cli(
+        capsys, ["import", str(import_file), "--dir", str(tmp_path)]
+    )
+    assert code == 1
+    assert "No flan.toml found" in err

@@ -5,6 +5,8 @@ TUI task and project management, built with Python and
 stored in `flan.toml` files distributed across the filesystem.
 
 See [docs/design.md](docs/design.md) for the design decisions and file model.
+See [docs/import-format.md](docs/import-format.md) for the JSON task import
+format (TUI key `I`, CLI `flan import`).
 
 ## Development
 
@@ -40,6 +42,7 @@ flan list [--json] [--all] [--status new|implemented|complete]
 flan show <task-id> [--json]
 flan implement <task-id> <commit-hash>   # mark implemented, record commit
 flan restart <task-id>                   # back to new
+flan import <file.json>                  # bulk-import tasks (see docs/import-format.md)
 ```
 
 Task statuses run `new` → `implemented` → `complete`. Agents may move
