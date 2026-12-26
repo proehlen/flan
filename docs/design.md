@@ -575,6 +575,25 @@ never hand-edit flan files, read via `list`/`show`, record work via
 `~/.vibe/skills/flan/` so it loads in *every* project governed by a flan
 file (e.g. via `~/flan.toml`), not just in this repo.
 
+## Task import
+
+Tasks can be bulk-imported from a JSON file via the TUI (key `I` on a
+selected folder). The format is a flat JSON array of task objects — no
+folder hierarchies. Only `label` is required; `description`, `begin_date`,
+`target_date`, `assignee`, and `depends_on` are optional. All imported
+tasks start with status `new`.
+
+Dependencies are expressed as task **labels** (IDs are infrastructure, not
+interface) and resolved first against other tasks in the same import
+batch, then against existing tasks in the target file. Unresolvable or
+ambiguous labels are skipped with a warning; the task is still imported.
+
+Tasks are imported into the selected folder (write-through for reference
+subtrees, same as other editing operations). This is a TUI-only feature —
+visual folder selection and immediate feedback in the tree are the
+intended interaction model. The full format specification lives in
+[import-format.md](import-format.md).
+
 ## Concurrent modification and external changes
 
 The TUI and CLI agents may modify flan files concurrently — an agent runs

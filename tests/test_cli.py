@@ -307,3 +307,4 @@ def test_list_json_keeps_full_description(
     assert code == 0
     data = json.loads(out)
     assert data["tasks"][0]["description"] == full
+

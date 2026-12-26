@@ -5,6 +5,8 @@ TUI task and project management, built with Python and
 stored in `flan.toml` files distributed across the filesystem.
 
 See [docs/design.md](docs/design.md) for the design decisions and file model.
+See [docs/import-format.md](docs/import-format.md) for the JSON task import
+format (TUI key `I`).
 
 ## Development
 

@@ -15,6 +15,7 @@ conflict list shown.
 Key bindings (press ? in the TUI for a full help dialog):
 - q: quit              ?: help
 - a: add task          f: add virtual folder   F: add real folder
+- I: import tasks from a JSON file into the selected folder
 - e: edit/rename       d: delete               D: edit dependencies
 - s: split (inline → reference)                m: merge back (reference → inline)
 - t: attach directory to a virtual folder      c: cycle task status
@@ -139,6 +140,7 @@ from flan.folderstatus import (
     run_status_command,
     set_status_command,
 )
+from flan.importer import ImportError, import_tasks, parse_import_file
 from flan.model import (
     Agent,
     FlanFile,
@@ -472,6 +474,7 @@ class FlanApp(App):
         Binding("H", "toggle_completed", "Toggle completed", show=False),
         Binding("z", "focus", "Focus", show=False),
         Binding("i", "create_file", "Create file", show=False),
+        Binding("I", "import_tasks", "Import tasks", show=False),
         Binding("o", "open_terminal", "Open terminal", show=False),
         Binding("R", "refresh_statuses", "Refresh status", show=False),
         Binding("S", "settings", "Settings", show=False),
@@ -1495,6 +1498,73 @@ class FlanApp(App):
             fresh, f"Added real folder '{node.label}' ({node.id[:8]}, {kind})"
         )
         self._reload(focus_id=node.id)
+
+    # ------------------------------------------------------------------
+    # Actions: import
+    # ------------------------------------------------------------------
+
+    def action_import_tasks(self) -> None:
+        """Import tasks from a JSON file into the selected folder (key: I).
+
+        Opens a text prompt for the path to a JSON import file. The file
+        format is documented in docs/import-format.md. Tasks are added to
+        the selected folder (write-through for reference subtrees).
+        """
+        if not self._editing_allowed():
+            return
+        folder = self._selected_folder()
+        if folder is None:
+            return
+        target = self._content_target(folder)
+        if target is None:
+            return
+        flan_file, node_id = target
+        self.push_screen(
+            TextPromptModal(
+                f"Import tasks into '{folder.label}'",
+                "Path to JSON import file",
+            ),
+            lambda raw: self._on_import_file(raw, flan_file, node_id, folder.label),
+        )
+
+    def _on_import_file(
+        self,
+        raw: str | None,
+        flan_file: FlanFile,
+        node_id: str,
+        folder_label: str,
+    ) -> None:
+        if raw is None:
+            return
+        path = Path(raw.strip())
+        if not path.is_absolute():
+            path = flan_file.path.parent / path
+        fresh = self._check_freshness(flan_file, [node_id])
+        if fresh is None:
+            return
+        try:
+            specs = parse_import_file(path)
+        except ImportError as error:
+            self._show_error("Import failed", str(error))
+            return
+        if not specs:
+            self.notify("No tasks in import file", severity="warning")
+            return
+        try:
+            result = import_tasks(fresh, node_id, specs)
+        except ImportError as error:
+            self._show_error("Import failed", str(error))
+            return
+        except (OperationError, ValidationError) as error:
+            self._show_error("Import failed", str(error))
+            return
+        self._save_and_track(fresh)
+        msg = f"Imported {len(result.tasks)} task(s) into '{folder_label}'"
+        self._notify_saved(fresh, msg)
+        for warning in result.warnings:
+            self.notify(warning, severity="warning", timeout=8)
+        focus_id = result.tasks[0].id if result.tasks else None
+        self._reload(focus_id=focus_id)
 
     # ------------------------------------------------------------------
     # Actions: edit / delete
