@@ -1764,6 +1764,9 @@ class FlanApp(App):
     ) -> None:
         if result is None:
             return
+        # Capture the parent folder's ID before deletion so the cursor can
+        # land on it after reload instead of jumping to the root.
+        parent_id = view.parent.id if view.parent is not None else None
         if view.is_task:
             flan_file = view.flan_file
             fresh = self._check_freshness(flan_file, [view.id])
@@ -1778,7 +1781,7 @@ class FlanApp(App):
             self._notify_saved(
                 fresh, f"Deleted task '{view.label}' ({view.short_id})"
             )
-            self._reload()
+            self._reload(focus_id=parent_id)
             return
 
         owner = view.owner_file
@@ -1811,7 +1814,7 @@ class FlanApp(App):
             self._notify_saved(
                 fresh, f"Deleted folder '{view.label}' ({view.short_id})"
             )
-        self._reload()
+        self._reload(focus_id=parent_id)
 
     # ------------------------------------------------------------------
     # Actions: dependencies
