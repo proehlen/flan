@@ -943,6 +943,11 @@ class FlanApp(App):
         self._restore_expansion_state()
 
         focus = self._index.get(focus_id) if focus_id is not None else None
+        if focus is None and focus_id is not None:
+            # The focused item was filtered out of the view (e.g. cycled to
+            # completed while completed tasks are hidden). Fall back to the
+            # nearest visible ancestor rather than jumping to the root.
+            focus = self._find_visible_ancestor(focus_id, view_root)
         if focus is None:
             matched = match_node(flan_file, self.start)
             focus = self._index.get(matched.id) or tree.root
@@ -952,6 +957,48 @@ class FlanApp(App):
             ancestor = ancestor.parent
         self.call_after_refresh(tree.move_cursor, focus)
         self._show_detail(focus.data)
+
+    def _find_visible_ancestor(
+        self, focus_id: str, view_root: ViewNode
+    ) -> TreeNode[ViewNode] | None:
+        """Find the nearest ancestor of ``focus_id`` present in the tree index.
+
+        When an item is filtered out of the view (e.g. a task cycled to
+        completed while completed tasks are hidden), walk up the model's
+        parent chain — across file boundaries for reference subtrees —
+        until an ancestor appears in the tree index. Returns None if no
+        ancestor is visible.
+        """
+        # Collect every file contributing to the view (references span files).
+        files: dict[Path, FlanFile] = {}
+        stack = [view_root]
+        while stack:
+            view = stack.pop()
+            files[view.flan_file.path] = view.flan_file
+            owner = view.owner_file
+            files[owner.path] = owner
+            stack.extend(view.children)
+
+        # Walk up the parent chain until we find a visible ancestor.
+        current_id = focus_id
+        visited: set[str] = set()
+        while current_id not in visited:
+            visited.add(current_id)
+            parent_id: str | None = None
+            for ff in files.values():
+                if current_id in ff.tasks:
+                    parent_id = ff.tasks[current_id].node
+                    break
+                if current_id in ff.nodes:
+                    parent_id = ff.nodes[current_id].parent
+                    break
+            if parent_id is None:
+                return None
+            node = self._index.get(parent_id)
+            if node is not None:
+                return node
+            current_id = parent_id
+        return None
 
     # ------------------------------------------------------------------
     # Folder status command

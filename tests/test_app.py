@@ -538,6 +538,48 @@ async def test_cycle_status_on_folder_does_nothing(tmp_path: Path) -> None:
         assert len(loaded.tasks) == 0
 
 
+async def test_cycle_to_complete_with_hidden_selects_parent_folder(
+    tmp_path: Path,
+) -> None:
+    """When a task is cycled to completed and completed tasks are hidden,
+    the cursor should move to the closest parent folder, not the root."""
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    task = _task("Cycle me", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        # Hide completed tasks (press H once from default state).
+        await pilot.press("H")
+        await _settle(pilot)
+
+        tree = app.query_one("#tree", Tree)
+        folder_node = _find_node(tree, lambda v: not v.is_task and v.label == "Folder")
+        folder_node.expand()
+        await _settle(pilot)
+        task_node = _find_node(tree, lambda v: v.is_task)
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        # Cycle new → implemented → complete. On the second press the task
+        # becomes complete and is filtered out of the view.
+        await pilot.press("c")
+        await _settle(pilot)
+        await pilot.press("c")
+        await _settle(pilot)
+
+        loaded = load(tmp_path / "flan.toml")
+        assert loaded.tasks[task.id].status == TaskStatus.COMPLETE
+
+        # The task is gone from the tree; cursor should be on the parent
+        # folder, not the root.
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == folder.id
+
+
 # ---------------------------------------------------------------------------
 # Folder open-task counts in tree labels
 # ---------------------------------------------------------------------------
