@@ -17,7 +17,7 @@ from textual.widgets import Input, OptionList, Static, TextArea, Tree
 from textual.widgets._tree import TreeNode
 
 from flan.app import DetailPane, FlanApp
-from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
+from flan.model import FlanFile, Node, NodeKind, Source, Task, TaskStatus, load, save
 from flan.modals import (
     NARROW_FORM_MAX_WIDTH,
     ConfirmModal,
@@ -917,6 +917,121 @@ async def test_delete_folder_focuses_parent_folder(tmp_path: Path) -> None:
         assert tree.cursor_node is not None
         assert tree.cursor_node.data is not None
         assert tree.cursor_node.data.id == folder.id
+
+
+async def test_delete_task_focuses_next_sibling(tmp_path: Path) -> None:
+    """After deleting a task, the cursor lands on the next sibling."""
+    root = _root("my-project")
+    folder = _virtual("Folder", root.id)
+    task_a = _task("A", folder.id)
+    task_b = _task("B", folder.id)
+    task_c = _task("C", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task_a, task_b, task_c])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "B")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.click("#yes")
+        await _settle(pilot)
+
+        assert task_b.id not in load(tmp_path / "flan.toml").tasks
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_c.id
+
+
+async def test_delete_task_focuses_previous_sibling(tmp_path: Path) -> None:
+    """Deleting the last task in a folder lands the cursor on the previous
+    sibling."""
+    root = _root("my-project")
+    folder = _virtual("Folder", root.id)
+    task_a = _task("A", folder.id)
+    task_b = _task("B", folder.id)
+    task_c = _task("C", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task_a, task_b, task_c])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "C")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.click("#yes")
+        await _settle(pilot)
+
+        assert task_c.id not in load(tmp_path / "flan.toml").tasks
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_b.id
+
+
+async def test_delete_folder_focuses_next_sibling(tmp_path: Path) -> None:
+    """After deleting a folder, the cursor lands on the next sibling."""
+    root = _root("my-project")
+    folder_a = _virtual("A", root.id)
+    folder_b = _virtual("B", root.id)
+    folder_c = _virtual("C", root.id)
+    _write_flan(
+        tmp_path / "flan.toml", [root, folder_a, folder_b, folder_c], []
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "B")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, FolderDeleteModal)
+        await pilot.click("#delete")
+        await _settle(pilot)
+
+        assert folder_b.id not in load(tmp_path / "flan.toml").nodes
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == folder_c.id
+
+
+async def test_delete_completed_task_skips_vanished_show_more(
+    tmp_path: Path,
+) -> None:
+    """When the next sibling is the 'show more' node and it vanishes after
+    the delete, the cursor falls back to the previous sibling."""
+    root = _root("my-project")
+    folder = _virtual("Folder", root.id)
+    tasks = [
+        _task(f"C{i}", folder.id, status=TaskStatus.COMPLETE) for i in range(1, 7)
+    ]
+    _write_flan(tmp_path / "flan.toml", [root, folder], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        # Six completed tasks: five shown plus a "show more" node after them.
+        await _select(pilot, app, lambda v: v.is_task and v.label == "C5")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.click("#yes")
+        await _settle(pilot)
+
+        # Five completed tasks remain, so the "show more" node is gone; the
+        # cursor lands on the previous sibling (C4), not the root.
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == tasks[3].id
 
 
 async def test_dissolve_folder_via_ui(tmp_path: Path) -> None:

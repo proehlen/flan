@@ -295,6 +295,11 @@ a successor (no confirmation dialog available in the CLI).
   now-empty folder. The subtree is preserved; only the folder itself is
   removed. Paths are unaffected (they are relative to the file's directory,
   not the parent node). Cancel remains the focused default in the dialog.
+- **Cursor placement after removal** — when the selected item leaves the
+  tree (deleted, dissolved, or cycled to completed while completed tasks
+  are hidden), the cursor moves to the next sibling, failing that the
+  previous sibling, failing that the nearest visible ancestor — never
+  jumping to the root while any relative remains visible.
 - Any operation that moves tasks across a file boundary (split, merge-back,
   dragging a task into a reference subtree) goes through unified boundary
   validation (see *Invariants*).

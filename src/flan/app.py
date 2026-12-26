@@ -918,6 +918,15 @@ class FlanApp(App):
         """
         if self._flan_path is None:
             return
+        # Snapshot the focused item's old view node before the index is
+        # rebuilt: when the item is gone from the new view (deleted, or
+        # filtered out after a status change), its old siblings are the
+        # preferred replacement cursor targets.
+        old_focus: ViewNode | None = None
+        if focus_id is not None:
+            old_node = self._index.get(focus_id)
+            if old_node is not None:
+                old_focus = old_node.data
         try:
             flan_file = load(self._flan_path)
             view_root = build_view(
@@ -944,10 +953,11 @@ class FlanApp(App):
 
         focus = self._index.get(focus_id) if focus_id is not None else None
         if focus is None and focus_id is not None:
-            # The focused item was filtered out of the view (e.g. cycled to
-            # completed while completed tasks are hidden). Fall back to the
-            # nearest visible ancestor rather than jumping to the root.
-            focus = self._find_visible_ancestor(focus_id, view_root)
+            # The focused item is gone from the view (deleted, or filtered
+            # out after a status change). Fall back to its old
+            # neighbourhood — next sibling, previous sibling, parent —
+            # rather than jumping to the root.
+            focus = self._find_replacement_focus(focus_id, old_focus, view_root)
         if focus is None:
             matched = match_node(flan_file, self.start)
             focus = self._index.get(matched.id) or tree.root
@@ -957,6 +967,42 @@ class FlanApp(App):
             ancestor = ancestor.parent
         self.call_after_refresh(tree.move_cursor, focus)
         self._show_detail(focus.data)
+
+    def _find_replacement_focus(
+        self,
+        focus_id: str,
+        old_focus: ViewNode | None,
+        view_root: ViewNode,
+    ) -> TreeNode[ViewNode] | None:
+        """Find a replacement cursor target for an item that left the view.
+
+        When the focused item is deleted or filtered out (e.g. cycled to
+        completed while completed tasks are hidden), prefer its
+        neighbourhood in the *old* view: the next sibling, then the
+        previous sibling, then the parent — each looked up in the new
+        tree index (a candidate that did not survive the reload, such as
+        a vanished "show more" node, is skipped). If none of those are
+        visible, walk the model's parent chain for the nearest visible
+        ancestor. Returns None if nothing is visible.
+        """
+        if old_focus is not None and old_focus.parent is not None:
+            parent = old_focus.parent
+            siblings = parent.children
+            position = next(
+                (i for i, s in enumerate(siblings) if s.id == focus_id), None
+            )
+            candidates: list[str] = []
+            if position is not None:
+                if position + 1 < len(siblings):
+                    candidates.append(siblings[position + 1].id)
+                if position > 0:
+                    candidates.append(siblings[position - 1].id)
+            candidates.append(parent.id)
+            for candidate_id in candidates:
+                node = self._index.get(candidate_id)
+                if node is not None:
+                    return node
+        return self._find_visible_ancestor(focus_id, view_root)
 
     def _find_visible_ancestor(
         self, focus_id: str, view_root: ViewNode
@@ -1764,9 +1810,9 @@ class FlanApp(App):
     ) -> None:
         if result is None:
             return
-        # Capture the parent folder's ID before deletion so the cursor can
-        # land on it after reload instead of jumping to the root.
-        parent_id = view.parent.id if view.parent is not None else None
+        # Pass the deleted item's own ID as the focus target: after reload
+        # it is gone from the view, and _reload's fallback lands the cursor
+        # on the next sibling, then the previous sibling, then the parent.
         if view.is_task:
             flan_file = view.flan_file
             fresh = self._check_freshness(flan_file, [view.id])
@@ -1781,7 +1827,7 @@ class FlanApp(App):
             self._notify_saved(
                 fresh, f"Deleted task '{view.label}' ({view.short_id})"
             )
-            self._reload(focus_id=parent_id)
+            self._reload(focus_id=view.id)
             return
 
         owner = view.owner_file
@@ -1814,7 +1860,7 @@ class FlanApp(App):
             self._notify_saved(
                 fresh, f"Deleted folder '{view.label}' ({view.short_id})"
             )
-        self._reload(focus_id=parent_id)
+        self._reload(focus_id=view.id)
 
     # ------------------------------------------------------------------
     # Actions: dependencies
