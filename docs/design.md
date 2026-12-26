@@ -512,11 +512,13 @@ Default suggestion: `./<slugified-label>`, created if missing.
   when **every term** appears as a case-insensitive substring of **at
   least one** task field (AND across terms, OR across fields within a
   term). All task fields are searchable: label, description, begin/target
-  dates (ISO format), status, commit hash, assignee, session ID,
-  dependencies, and recurrence fields. The task's own ID is **not**
-  searchable — UUIDs are random hex strings, so including them would make
-  any short hex search term match too many tasks. (Navigate by ID with
-  `G` instead.) For example, searching `foo bar` matches a task with "foo"
+  dates (ISO format), status, commit hash, assignee, session ID, and
+  recurrence schedule fields (interval, unit, anchor day). UUID fields
+  are **not** searchable — the task's own ID, `depends_on` IDs, and
+  `recurrence_spawned_id`. UUIDs are random hex strings, so including
+  them would make any short hex search term match too many tasks.
+  (Navigate by ID with `G` instead.) For example, searching `foo bar`
+  matches a task with "foo"
   in its label and "bar" in its description; a task containing only "foo"
   does not match. Searching `complete foo` finds completed tasks with
   "foo" in any other field. Results update live as the user types (150ms

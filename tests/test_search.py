@@ -144,10 +144,20 @@ def test_matches_status_changed_at() -> None:
     assert task_matches(task, ["2025-06-01"])
 
 
-def test_matches_depends_on() -> None:
+def test_does_not_match_depends_on() -> None:
+    """Dependency UUIDs are excluded from search (too greedy otherwise)."""
     dep_id = str(uuid.uuid4())
     task = _task("task", "n1", depends_on=[dep_id])
-    assert task_matches(task, [dep_id[:8]])
+    assert not task_matches(task, [dep_id[:8]])
+    assert not task_matches(task, [dep_id])
+
+
+def test_does_not_match_recurrence_spawned_id() -> None:
+    """The recurrence successor UUID is excluded from search."""
+    spawned_id = str(uuid.uuid4())
+    task = _task("task", "n1", recurrence_spawned_id=spawned_id)
+    assert not task_matches(task, [spawned_id[:8]])
+    assert not task_matches(task, [spawned_id])
 
 
 def test_matches_recurrence_fields() -> None:
