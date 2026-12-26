@@ -1,10 +1,8 @@
 # Task Import Format
 
-Flan can bulk-import tasks from a JSON file, either from the TUI (key `I`)
-or the CLI (`flan import <file.json>`). Imported tasks are added to a
-single target folder — the selected folder in the TUI, or the node matched
-from the working directory in the CLI. The import file itself is flat: no
-folder hierarchies.
+Flan can bulk-import tasks from a JSON file via the TUI (key `I` on a
+selected folder). Imported tasks are added to the selected folder. The
+import file itself is flat: no folder hierarchies.
 
 ## Format
 
@@ -64,18 +62,8 @@ with a warning.
 
 ## Usage
 
-### TUI
-
-Select a folder, press `I`, and enter the path to the JSON file (relative
-paths resolve against the flan file's directory). Reference subtrees write
-through to the child file, same as other editing operations.
-
-### CLI
-
-```sh
-flan import tasks.json              # import into the cwd-matched node
-flan import tasks.json --dir /path  # discover from a different directory
-```
-
-The CLI prints each imported task's short ID and label, plus any warnings
-to stderr.
+Select a folder in the TUI, press `I`, and enter the path to the JSON file
+(relative paths resolve against the flan file's directory). Reference
+subtrees write through to the child file, same as other editing operations.
+The imported tasks appear in the tree immediately; any dependency warnings
+are shown as notifications.

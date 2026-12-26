@@ -2871,7 +2871,7 @@ def main() -> None:
     ``flan --help``.
     """
     args = sys.argv[1:]
-    if args and args[0] in ("list", "show", "implement", "restart", "session", "import"):
+    if args and args[0] in ("list", "show", "implement", "restart", "session"):
         from flan.cli import cli_main
 
         sys.exit(cli_main(args))

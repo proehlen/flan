@@ -1,10 +1,10 @@
-"""Task import — bulk-add tasks from a JSON file.
+"""Task import — bulk-add tasks from a JSON file (TUI key ``I``).
 
 The import format is a flat JSON array of task objects. Only ``label`` is
 required; every other field is optional. Tasks are added to a single target
-node (no folder hierarchies in the import file). Dependencies are expressed
-as labels and resolved against the import batch first, then existing tasks
-in the target file.
+node selected in the TUI (no folder hierarchies in the import file).
+Dependencies are expressed as labels and resolved against the import batch
+first, then existing tasks in the target file.
 
 See docs/import-format.md for the format specification.
 """

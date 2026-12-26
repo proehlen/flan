@@ -555,7 +555,6 @@ boundary checks apply:
 | `flan implement <id> <commit>` | Set status `implemented`, recording the commit hash |
 | `flan restart <id>` | Return to `new` (preserves the commit hash) |
 | `flan session <id> [session-id]` | Record an AI session ID on a task; omit the session ID to clear it |
-| `flan import <file.json>` | Bulk-import tasks from a JSON file into the cwd-matched node |
 
 - Task IDs accept git-style short prefixes (8 hex chars); ambiguous
   prefixes are refused with the candidate list.
@@ -578,21 +577,22 @@ file (e.g. via `~/flan.toml`), not just in this repo.
 
 ## Task import
 
-Tasks can be bulk-imported from a JSON file, both from the TUI (key `I` on
-a selected folder) and the CLI (`flan import <file.json>`). The format is a
-flat JSON array of task objects — no folder hierarchies. Only `label` is
-required; `description`, `begin_date`, `target_date`, `assignee`, and
-`depends_on` are optional. All imported tasks start with status `new`.
+Tasks can be bulk-imported from a JSON file via the TUI (key `I` on a
+selected folder). The format is a flat JSON array of task objects — no
+folder hierarchies. Only `label` is required; `description`, `begin_date`,
+`target_date`, `assignee`, and `depends_on` are optional. All imported
+tasks start with status `new`.
 
 Dependencies are expressed as task **labels** (IDs are infrastructure, not
 interface) and resolved first against other tasks in the same import
 batch, then against existing tasks in the target file. Unresolvable or
 ambiguous labels are skipped with a warning; the task is still imported.
 
-In the TUI, tasks are imported into the selected folder (write-through for
-reference subtrees, same as other editing operations). In the CLI, they go
-into the node matched from the working directory. The full format
-specification lives in [import-format.md](import-format.md).
+Tasks are imported into the selected folder (write-through for reference
+subtrees, same as other editing operations). This is a TUI-only feature —
+visual folder selection and immediate feedback in the tree are the
+intended interaction model. The full format specification lives in
+[import-format.md](import-format.md).
 
 ## Concurrent modification and external changes
 
