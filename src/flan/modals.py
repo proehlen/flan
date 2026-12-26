@@ -1118,7 +1118,21 @@ AgentManagementModal { align: center middle; }
         self.dismiss(dict(self._agents))
 
 
-class SearchModal(ModalScreen[str | None]):
+@dataclass
+class SearchResult:
+    """The result of a SearchModal, including UI state for restoration.
+
+    Carries both the selected task ID (None if cancelled) and the search
+    UI state (query text, highlighted task ID) so the caller can restore
+    them on the next invocation.
+    """
+
+    task_id: str | None  # selected task ID, or None if cancelled
+    query: str  # the search query text
+    highlighted_id: str | None  # highlighted task ID in the results list
+
+
+class SearchModal(ModalScreen[SearchResult]):
     """Live task search across all loaded flan files.
 
     Type search terms (space-separated) in the input; the results list
@@ -1130,13 +1144,17 @@ class SearchModal(ModalScreen[str | None]):
     - Up/Down: navigate results (works while typing in the input)
     - Tab: switch focus between the input and the results list
     - j/k: navigate results (when the results list has focus)
-    - Enter: jump to the highlighted task in the tree (dismisses with
-      the task ID)
-    - Escape: cancel (dismisses with None)
+    - Enter: jump to the highlighted task in the tree
+    - Escape: cancel
 
     Results show the task label with its short ID. Debouncing (150ms)
     keeps the UI responsive during fast typing without sacrificing
     live feedback.
+
+    The dialog accepts an initial query and highlighted task ID,
+    restoring them on open. It dismisses with a SearchResult carrying
+    the final query and highlight so the caller can restore them on
+    the next invocation.
 
     Note: j/k are typed as characters while the search input has focus
     (standard Textual behavior — printable keys go to the focused
@@ -1172,17 +1190,29 @@ SearchModal { align: center middle; }
     # Debounce interval (seconds) for live search updates.
     SEARCH_DEBOUNCE = 0.15
 
-    def __init__(self, title: str, flan_files: list[FlanFile]) -> None:
+    def __init__(
+        self,
+        title: str,
+        flan_files: list[FlanFile],
+        initial_query: str = "",
+        initial_highlighted_id: str | None = None,
+    ) -> None:
         super().__init__()
         self._title = title
         self._flan_files = flan_files
+        self._initial_query = initial_query
+        self._initial_highlighted_id = initial_highlighted_id
         self._results: list[Task] = []
         self._search_timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label(self._title, id="title")
-            yield Input(placeholder="Search tasks...", id="query")
+            yield Input(
+                value=self._initial_query,
+                placeholder="Search tasks...",
+                id="query",
+            )
             yield OptionList(id="results")
             yield Label("", id="count")
             yield Label(
@@ -1191,6 +1221,11 @@ SearchModal { align: center middle; }
             )
 
     def on_mount(self) -> None:
+        # If restoring a previous query, run the search immediately
+        # (not debounced) and restore the highlighted selection.
+        if self._initial_query:
+            self._run_search(self._initial_query)
+            self._restore_highlight()
         self.query_one("#query", Input).focus()
 
     def on_unmount(self) -> None:
@@ -1226,6 +1261,29 @@ SearchModal { align: center middle; }
         if option_list.option_count:
             option_list.highlighted = 0
 
+    def _restore_highlight(self) -> None:
+        """Restore the highlighted option from the initial highlighted ID."""
+        if self._initial_highlighted_id is None:
+            return
+        option_list = self.query_one("#results", OptionList)
+        for i in range(option_list.option_count):
+            option = option_list.get_option_at_index(i)
+            if option.id == self._initial_highlighted_id:
+                option_list.highlighted = i
+                return
+
+    def _current_state(self) -> tuple[str, str | None]:
+        """Return the current (query, highlighted_id) for the result."""
+        query = self.query_one("#query", Input).value
+        option_list = self.query_one("#results", OptionList)
+        highlighted = option_list.highlighted_option
+        highlighted_id = (
+            str(highlighted.id)
+            if highlighted is not None and highlighted.id is not None
+            else None
+        )
+        return query, highlighted_id
+
     # -- navigation -----------------------------------------------------------
 
     def _move_highlight(self, delta: int) -> None:
@@ -1254,14 +1312,25 @@ SearchModal { align: center middle; }
     ) -> None:
         # Enter / click while the results list itself has focus.
         if event.option_id is not None:
-            self.dismiss(str(event.option_id))
+            query, _ = self._current_state()
+            self.dismiss(
+                SearchResult(
+                    task_id=str(event.option_id),
+                    query=query,
+                    highlighted_id=str(event.option_id),
+                )
+            )
 
     def _select_highlighted(self) -> None:
         """Dismiss with the highlighted result's task ID, if any."""
-        option_list = self.query_one("#results", OptionList)
-        highlighted = option_list.highlighted_option
-        if highlighted is not None and highlighted.id is not None:
-            self.dismiss(str(highlighted.id))
+        query, highlighted_id = self._current_state()
+        self.dismiss(
+            SearchResult(
+                task_id=highlighted_id,
+                query=query,
+                highlighted_id=highlighted_id,
+            )
+        )
 
     # -- actions -------------------------------------------------------------
 
@@ -1288,7 +1357,14 @@ SearchModal { align: center middle; }
             query.focus()
 
     def action_cancel(self) -> None:
-        self.dismiss(None)
+        query, highlighted_id = self._current_state()
+        self.dismiss(
+            SearchResult(
+                task_id=None,
+                query=query,
+                highlighted_id=highlighted_id,
+            )
+        )
 
 
 # Help text: organized into categories with clear descriptions.

@@ -530,7 +530,11 @@ Default suggestion: `./<slugified-label>`, created if missing.
   completed task hidden behind a "show more" node, completed-task
   visibility is adjusted (the parent folder is added to the
   expanded-completed set) so the task becomes visible before the jump.
-  Escape cancels without changing the tree.
+  Escape cancels without changing the tree. The query text and highlighted
+  selection are retained across invocations within a session (in-memory
+  only, not persisted to disk): reopening the dialog restores the previous
+  query, re-runs the search, and re-highlights the last selected result,
+  so the user can pick a different result without retyping.
 - **Go to ID (`G`):** opens a text prompt for a task ID — full UUID or
   short prefix (git-style). The prefix is resolved across all loaded
   files; no match or an ambiguous prefix shows a warning (ambiguous

@@ -659,3 +659,177 @@ async def test_goto_id_escape_cancels(tmp_path: Path) -> None:
         await pilot.press("escape")
         await _settle(pilot)
         assert not isinstance(app.screen, TextPromptModal)
+
+
+# ---------------------------------------------------------------------------
+# TUI tests: search state retention across invocations
+# ---------------------------------------------------------------------------
+
+
+async def test_search_query_retained_across_invocations(tmp_path: Path) -> None:
+    """Reopening search restores the previous query text."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root], [_task("foo task", root.id)])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        # First invocation: type a query, then Escape.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        screen.query_one("#query", Input).value = "foo"
+        await pilot.pause(0.2)
+        await _settle(pilot)
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # Second invocation: query should be restored.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        assert screen.query_one("#query", Input).value == "foo"
+
+
+async def test_search_results_restored_on_reopen(tmp_path: Path) -> None:
+    """Reopening search with a retained query shows the results immediately."""
+    root = _root("my-project")
+    tasks = [_task(f"task {i} foo", root.id) for i in range(3)]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        # First invocation: type query, then Escape.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        screen.query_one("#query", Input).value = "foo"
+        await pilot.pause(0.2)
+        await _settle(pilot)
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # Second invocation: results should be populated without retyping.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        option_list = screen.query_one("#results", OptionList)
+        assert option_list.option_count == 3
+
+
+async def test_search_selection_retained_across_invocations(tmp_path: Path) -> None:
+    """Reopening search restores the previously highlighted result."""
+    root = _root("my-project")
+    tasks = [_task(f"task {i} foo", root.id) for i in range(5)]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        # First invocation: search, navigate to index 2, then Escape.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        screen.query_one("#query", Input).value = "foo"
+        await pilot.pause(0.2)
+        await _settle(pilot)
+
+        option_list = screen.query_one("#results", OptionList)
+        option_list.highlighted = 2
+        await _settle(pilot)
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # Second invocation: highlight should be restored to index 2.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        option_list = screen.query_one("#results", OptionList)
+        assert option_list.option_count == 5
+        assert option_list.highlighted == 2
+        assert option_list.highlighted_option is not None
+        assert option_list.highlighted_option.id == tasks[2].id
+
+
+async def test_search_selection_retained_after_jump(tmp_path: Path) -> None:
+    """After selecting a result and jumping, reopening restores state."""
+    root = _root("my-project")
+    tasks = [_task(f"task {i} foo", root.id) for i in range(5)]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        # First invocation: search, navigate to index 3, press Enter.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        screen.query_one("#query", Input).value = "foo"
+        await pilot.pause(0.2)
+        await _settle(pilot)
+
+        option_list = screen.query_one("#results", OptionList)
+        option_list.highlighted = 3
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot, rounds=4)
+
+        # Verify the jump happened.
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == tasks[3].id
+
+        # Second invocation: query and highlight should be restored.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        assert screen.query_one("#query", Input).value == "foo"
+        option_list = screen.query_one("#results", OptionList)
+        assert option_list.highlighted == 3
+        assert option_list.highlighted_option is not None
+        assert option_list.highlighted_option.id == tasks[3].id
+
+
+async def test_search_can_pick_different_result_on_reopen(tmp_path: Path) -> None:
+    """The core use case: reopen, pick a different result than last time."""
+    root = _root("my-project")
+    tasks = [_task(f"task {i} foo", root.id) for i in range(5)]
+    _write_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        # First invocation: select index 0.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        screen.query_one("#query", Input).value = "foo"
+        await pilot.pause(0.2)
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot, rounds=4)
+
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node.data.id == tasks[0].id
+
+        # Second invocation: state restored, navigate to index 2, select.
+        await pilot.press("slash")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, SearchModal)
+        option_list = screen.query_one("#results", OptionList)
+        assert option_list.highlighted == 0  # restored from last time
+
+        option_list.highlighted = 2
+        await _settle(pilot)
+        await pilot.press("enter")
+        await _settle(pilot, rounds=4)
+
+        # Now the cursor should be on tasks[2].
+        assert tree.cursor_node.data.id == tasks[2].id
