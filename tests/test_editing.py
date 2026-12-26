@@ -827,6 +827,31 @@ async def test_delete_task_via_ui(tmp_path: Path) -> None:
         assert "Doomed" not in _tree_labels(tree)
 
 
+async def test_delete_task_focuses_parent_folder(tmp_path: Path) -> None:
+    """After deleting a task, the cursor lands on its parent folder."""
+    root = _root("my-project")
+    folder = _virtual("Folder", root.id)
+    task = _task("Doomed", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.click("#yes")
+        await _settle(pilot)
+
+        assert task.id not in load(tmp_path / "flan.toml").tasks
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == folder.id
+
+
 async def test_delete_task_cancel_keeps_task(tmp_path: Path) -> None:
     root = _root("my-project")
     task = _task("Doomed", root.id)
@@ -867,6 +892,31 @@ async def test_delete_folder_removes_subtree_via_ui(tmp_path: Path) -> None:
         assert nested.id not in saved.nodes
         assert task.id not in saved.tasks
         assert root.id in saved.nodes
+
+
+async def test_delete_folder_focuses_parent_folder(tmp_path: Path) -> None:
+    """After deleting a nested folder, the cursor lands on its parent."""
+    root = _root("my-project")
+    folder = _virtual("Parent", root.id)
+    nested = _virtual("Nested", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder, nested], [])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: not v.is_task and v.label == "Nested")
+        await pilot.press("d")
+        await _settle(pilot)
+
+        assert isinstance(app.screen, FolderDeleteModal)
+        await pilot.click("#delete")
+        await _settle(pilot)
+
+        assert nested.id not in load(tmp_path / "flan.toml").nodes
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == folder.id
 
 
 async def test_dissolve_folder_via_ui(tmp_path: Path) -> None:
