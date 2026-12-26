@@ -4,7 +4,11 @@ Implements the search feature from design.md: a task matches when **every**
 search term appears as a case-insensitive substring of **at least one** task
 field (AND across terms, OR across fields within a term). All fields are
 searchable — label, description, dates, status, commit, assignee, session ID,
-dependencies, recurrence fields, and the task's own ID.
+dependencies, and recurrence fields.
+
+The task's own ID is **not** searchable (UUIDs are random hex, which would
+make short hex terms match too many tasks). Use the go-to-ID function
+(key: G in the TUI) to navigate directly by ID.
 
 Example: searching "foo bar" matches a task where "foo" is in the label and
 "bar" is in the description. A task containing only "foo" (and not "bar"
@@ -21,9 +25,12 @@ def _task_searchable_text(task: Task) -> list[str]:
 
     Every persisted field is included, converted to its string representation.
     None values are skipped. Dates and datetimes use ISO format.
+
+    The task's own ID is deliberately excluded: UUIDs are random hex strings,
+    so including them would make any short hex search term match too many
+    tasks. Use the go-to-ID function (key: G) to navigate by ID instead.
     """
     fields: list[str] = [
-        task.id,
         task.label,
         task.status.value,
     ]

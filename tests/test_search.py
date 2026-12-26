@@ -129,9 +129,11 @@ def test_matches_session_id() -> None:
     assert task_matches(task, ["abc123-def456"])
 
 
-def test_matches_task_id() -> None:
+def test_does_not_match_own_id() -> None:
+    """The task's own UUID is excluded from search (too greedy otherwise)."""
     task = _task("task", "n1")
-    assert task_matches(task, [task.id[:8]])
+    assert not task_matches(task, [task.id[:8]])
+    assert not task_matches(task, [task.id])
 
 
 def test_matches_status_changed_at() -> None:
@@ -492,7 +494,7 @@ async def test_search_no_results_shows_zero_count(tmp_path: Path) -> None:
         await pilot.press("slash")
         await _settle(pilot)
         screen = app.screen
-        assert isinstance(screen, SearchModal)
+        assert isinstance(app.screen, SearchModal)
 
         screen.query_one("#query", Input).value = "nonexistent"
         await pilot.pause(0.2)
@@ -500,3 +502,150 @@ async def test_search_no_results_shows_zero_count(tmp_path: Path) -> None:
 
         option_list = screen.query_one("#results", OptionList)
         assert option_list.option_count == 0
+
+
+# ---------------------------------------------------------------------------
+# TUI tests: go-to-ID (key: G)
+# ---------------------------------------------------------------------------
+
+
+async def test_goto_id_opens_prompt(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.press("G")
+        await _settle(pilot)
+        from flan.modals import TextPromptModal
+        assert isinstance(app.screen, TextPromptModal)
+
+
+async def test_goto_id_full_uuid_jumps_to_task(tmp_path: Path) -> None:
+    root = _root("my-project")
+    folder = Node(
+        id=str(uuid.uuid4()),
+        kind=NodeKind.VIRTUAL,
+        label="subfolder",
+        parent=root.id,
+    )
+    task = _task("target task", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.press("G")
+        await _settle(pilot)
+        screen = app.screen
+        from flan.modals import TextPromptModal
+        assert isinstance(screen, TextPromptModal)
+
+        screen.query_one("#input", Input).value = task.id
+        await pilot.press("enter")
+        await _settle(pilot, rounds=4)
+
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task.id
+
+
+async def test_goto_id_short_prefix_jumps_to_task(tmp_path: Path) -> None:
+    root = _root("my-project")
+    task = _task("target task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.press("G")
+        await _settle(pilot)
+        screen = app.screen
+        from flan.modals import TextPromptModal
+        assert isinstance(screen, TextPromptModal)
+
+        screen.query_one("#input", Input).value = task.id[:8]
+        await pilot.press("enter")
+        await _settle(pilot, rounds=4)
+
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task.id
+
+
+async def test_goto_id_no_match_shows_warning(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root], [_task("foo", root.id)])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.press("G")
+        await _settle(pilot)
+        screen = app.screen
+        from flan.modals import TextPromptModal
+        assert isinstance(screen, TextPromptModal)
+
+        screen.query_one("#input", Input).value = "ffffffff"
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        # Dialog closed, cursor unchanged (still on root).
+        assert not isinstance(app.screen, TextPromptModal)
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == root.id
+
+
+async def test_goto_id_ambiguous_prefix_refused(tmp_path: Path) -> None:
+    root = _root("my-project")
+    # Create two tasks whose IDs share a common prefix.
+    import uuid as uuid_module
+    # Generate IDs until we find two with the same first 2 chars.
+    id1 = str(uuid_module.uuid4())
+    prefix = id1[:2]
+    id2 = None
+    for _ in range(1000):
+        candidate = str(uuid_module.uuid4())
+        if candidate[:2] == prefix and candidate != id1:
+            id2 = candidate
+            break
+    assert id2 is not None, "Failed to generate colliding UUIDs"
+
+    t1 = Task(id=id1, node=root.id, label="task one")
+    t2 = Task(id=id2, node=root.id, label="task two")
+    _write_flan(tmp_path / "flan.toml", [root], [t1, t2])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.press("G")
+        await _settle(pilot)
+        screen = app.screen
+        from flan.modals import TextPromptModal
+        assert isinstance(screen, TextPromptModal)
+
+        screen.query_one("#input", Input).value = prefix
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        # Dialog closed, cursor unchanged (ambiguous prefix refused).
+        assert not isinstance(app.screen, TextPromptModal)
+        tree = app.query_one("#tree", Tree)
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == root.id
+
+
+async def test_goto_id_escape_cancels(tmp_path: Path) -> None:
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.press("G")
+        await _settle(pilot)
+        from flan.modals import TextPromptModal
+        assert isinstance(app.screen, TextPromptModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert not isinstance(app.screen, TextPromptModal)

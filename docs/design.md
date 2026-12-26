@@ -513,19 +513,30 @@ Default suggestion: `./<slugified-label>`, created if missing.
   least one** task field (AND across terms, OR across fields within a
   term). All task fields are searchable: label, description, begin/target
   dates (ISO format), status, commit hash, assignee, session ID,
-  dependencies, recurrence fields, and the task's own ID. For example,
-  searching `foo bar` matches a task with "foo" in its label and "bar" in
-  its description; a task containing only "foo" does not match. Searching
-  `complete foo` finds completed tasks with "foo" in any other field.
-  Results update live as the user types (150ms debounce for
-  responsiveness) and show the task label with its short ID. `j`/`k` and
-  up/down arrows navigate results; Enter jumps to the highlighted task —
-  the dialog closes, all parent folders expand, the tree cursor moves to
-  the task, and the tree scrolls it into view. If the task is a completed
-  task hidden behind a "show more" node, completed-task visibility is
-  adjusted (the parent folder is added to the expanded-completed set) so
-  the task becomes visible before the jump. Escape cancels without
-  changing the tree.
+  dependencies, and recurrence fields. The task's own ID is **not**
+  searchable — UUIDs are random hex strings, so including them would make
+  any short hex search term match too many tasks. (Navigate by ID with
+  `G` instead.) For example, searching `foo bar` matches a task with "foo"
+  in its label and "bar" in its description; a task containing only "foo"
+  does not match. Searching `complete foo` finds completed tasks with
+  "foo" in any other field. Results update live as the user types (150ms
+  debounce for responsiveness) and show the task label with its short ID.
+  Up/down arrows navigate results while typing; Tab switches focus to the
+  results list where `j`/`k` also navigate. Enter jumps to the highlighted
+  task — the dialog closes, all parent folders expand, the tree cursor
+  moves to the task, and the tree scrolls it into view. If the task is a
+  completed task hidden behind a "show more" node, completed-task
+  visibility is adjusted (the parent folder is added to the
+  expanded-completed set) so the task becomes visible before the jump.
+  Escape cancels without changing the tree.
+- **Go to ID (`G`):** opens a text prompt for a task ID — full UUID or
+  short prefix (git-style). The prefix is resolved across all loaded
+  files; no match or an ambiguous prefix shows a warning (ambiguous
+  prefixes list the candidate short IDs). On success, the tree jumps to
+  the task using the same expand-and-scroll logic as search result
+  selection. This is the dedicated path for ID-based navigation, kept
+  separate from `/` search so that UUID hex characters don't pollute
+  full-text search results.
 - **Focus mode (`z`):** a single keypress that hides all completed tasks
   (same as `H` cycling to "hidden"), collapses every folder whose subtree
   has zero non-completed, non-deferred tasks (`open_count == 0`), and

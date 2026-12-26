@@ -1303,6 +1303,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("l / →", "Expand folder, or move to first child if expanded"),
             ("Enter", "Select item / toggle folder expansion"),
             ("/", "Search tasks across all files (jump to result)"),
+            ("G", "Go to task by ID (full UUID or short prefix)"),
         ],
     ),
     (

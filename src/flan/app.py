@@ -36,6 +36,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - z: focus mode (hide completed, collapse empty folders, expand active ones)
 - /: search tasks across all loaded files (jump to result in tree)
+- G: go to task by ID (full UUID or short prefix)
 - i: create a first flan file (only offered when no file is found)
 - [: cycle assignee backward   ]: cycle assignee forward
 - A: manage agents (add, rename, delete)
@@ -486,6 +487,7 @@ class FlanApp(App):
         Binding("K", "move_task_up", "Move task up", show=False),
         Binding("J", "move_task_down", "Move task down", show=False),
         Binding("slash", "search", "Search", show=False),
+        Binding("G", "goto_id", "Go to ID", show=False),
     ]
 
     def __init__(self, start: Path | None = None) -> None:
@@ -2947,6 +2949,63 @@ class FlanApp(App):
             tree.scroll_to_node(tree_node, animate=False)
 
         self.call_after_refresh(do_move)
+
+    # ------------------------------------------------------------------
+    # Go to ID
+    # ------------------------------------------------------------------
+
+    def _resolve_task_id(self, prefix: str) -> str | None:
+        """Resolve a full or short (prefix) task ID across all loaded files.
+
+        Returns the full task ID, or None after notifying on no match or
+        ambiguous prefix.
+        """
+        prefix = prefix.strip()
+        if not prefix:
+            return None
+        matches: list[tuple[str, str]] = []  # (task_id, label)
+        for ff in self._collect_loaded_files():
+            for task in ff.tasks.values():
+                if task.id.startswith(prefix):
+                    matches.append((task.id, task.label))
+        if not matches:
+            self.notify(
+                f"No task matching '{prefix}'", severity="warning"
+            )
+            return None
+        if len(matches) > 1:
+            ids = ", ".join(tid[:8] for tid, _ in matches[:5])
+            extra = f" (+{len(matches) - 5} more)" if len(matches) > 5 else ""
+            self.notify(
+                f"Ambiguous ID '{prefix}': {ids}{extra}",
+                severity="error",
+                timeout=8,
+            )
+            return None
+        return matches[0][0]
+
+    def action_goto_id(self) -> None:
+        """Open a prompt to navigate directly to a task by ID (key: G).
+
+        Accepts a full UUID or a short prefix (git-style). The prefix is
+        resolved across all loaded files; ambiguous prefixes are refused
+        with the candidate list. On success, the tree jumps to the task
+        using the same logic as search result selection.
+        """
+        if not self._editing_allowed():
+            return
+        self.push_screen(
+            TextPromptModal("Go to task ID", "Full or short task ID"),
+            self._on_goto_id,
+        )
+
+    def _on_goto_id(self, raw: str | None) -> None:
+        """Handle the go-to-ID prompt result."""
+        if raw is None:
+            return
+        task_id = self._resolve_task_id(raw)
+        if task_id is not None:
+            self._on_search_result(task_id)
 
     # ------------------------------------------------------------------
     # Quit
