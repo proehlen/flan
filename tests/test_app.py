@@ -580,6 +580,88 @@ async def test_cycle_to_complete_with_hidden_selects_parent_folder(
         assert tree.cursor_node.data.id == folder.id
 
 
+async def test_cycle_to_complete_with_hidden_selects_next_sibling(
+    tmp_path: Path,
+) -> None:
+    """When a cycled task disappears, the cursor moves to the next sibling
+    (the row that was below it), not the parent folder."""
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    task_a = _task("A", folder.id)
+    task_b = _task("B", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task_a, task_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("H")
+        await _settle(pilot)
+
+        tree = app.query_one("#tree", Tree)
+        folder_node = _find_node(tree, lambda v: not v.is_task and v.label == "Folder")
+        folder_node.expand()
+        await _settle(pilot)
+        task_node = _find_node(tree, lambda v: v.is_task and v.label == "A")
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        # Cycle new → implemented → complete. On the second press the task
+        # becomes complete and is filtered out of the view.
+        await pilot.press("c")
+        await _settle(pilot)
+        await pilot.press("c")
+        await _settle(pilot)
+
+        loaded = load(tmp_path / "flan.toml")
+        assert loaded.tasks[task_a.id].status == TaskStatus.COMPLETE
+
+        # The cursor lands on the next sibling, B.
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_b.id
+
+
+async def test_cycle_to_complete_with_hidden_selects_previous_sibling(
+    tmp_path: Path,
+) -> None:
+    """When the cycled task is the last row in its folder, the cursor moves
+    to the previous sibling."""
+    root = _root("parent")
+    folder = _virtual("Folder", root.id)
+    task_a = _task("A", folder.id, status=TaskStatus.IMPLEMENTED)
+    task_b = _task("B", folder.id)
+    _write_flan(tmp_path / "flan.toml", [root, folder], [task_a, task_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("H")
+        await _settle(pilot)
+
+        tree = app.query_one("#tree", Tree)
+        folder_node = _find_node(tree, lambda v: not v.is_task and v.label == "Folder")
+        folder_node.expand()
+        await _settle(pilot)
+        # View order: implemented first, so B (new) is the last row.
+        task_node = _find_node(tree, lambda v: v.is_task and v.label == "B")
+        tree.move_cursor(task_node)
+        await _settle(pilot)
+
+        await pilot.press("c")
+        await _settle(pilot)
+        await pilot.press("c")
+        await _settle(pilot)
+
+        loaded = load(tmp_path / "flan.toml")
+        assert loaded.tasks[task_b.id].status == TaskStatus.COMPLETE
+
+        # B was the last row; the cursor falls back to the previous
+        # sibling, A.
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == task_a.id
+
+
 # ---------------------------------------------------------------------------
 # Folder open-task counts in tree labels
 # ---------------------------------------------------------------------------
