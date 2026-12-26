@@ -22,7 +22,6 @@ from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
-from rich.markup import escape as markup_escape
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -1133,6 +1132,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "Tasks",
         [
             ("a", "Add a new task to the selected folder"),
+            ("I", "Import tasks from a JSON file into the selected folder"),
             ("e", "Edit the selected task or folder"),
             ("d", "Delete the selected task or folder"),
             ("c", "Cycle task status: new → implemented → complete"),
@@ -1671,6 +1671,11 @@ class HelpModal(ModalScreen[None]):
     keybindings (from the user config) in their own section when any
     are configured.
 
+    Each entry is a two-column row: a fixed-width key column and a
+    flexible description column. Long descriptions wrap within the
+    description column only, staying aligned under the description text
+    rather than spilling to the left edge.
+
     The whole dialog is the scroll container (rather than a fixed-height
     scroll area nested in a height-capped box) so no content is ever
     clipped: at any terminal size everything is reachable by scrolling,
@@ -1679,10 +1684,25 @@ class HelpModal(ModalScreen[None]):
 
     CSS = DIALOG_CSS + """
 HelpModal { align: center middle; }
+HelpModal #dialog {
+    width: 96;
+    max-width: 95%;
+}
 .help-section {
     text-style: bold;
     color: $accent;
     margin-top: 1;
+}
+.help-row {
+    height: auto;
+}
+.help-key {
+    width: 16;
+    text-style: bold;
+    color: $primary;
+}
+.help-desc {
+    width: 1fr;
 }
 #hint {
     color: $text-muted;
@@ -1700,28 +1720,25 @@ HelpModal { align: center middle; }
         super().__init__()
         self._commands = commands or []
 
+    def _help_row(self, key: str, description: str) -> ComposeResult:
+        """Yield a two-column row: fixed-width key + wrapping description."""
+        with Horizontal(classes="help-row"):
+            yield Label(f"  {key}", classes="help-key")
+            yield Label(description, classes="help-desc")
+
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="dialog"):
             yield Label("Flan Keybindings", id="title")
             for section_title, entries in HELP_SECTIONS:
                 yield Label(section_title, classes="help-section")
                 for key, description in entries:
-                    yield Static(
-                        f"  [bold $primary]{key}[/bold $primary]  {description}",
-                        markup=True,
-                    )
+                    yield from self._help_row(key, description)
             if self._commands:
                 yield Label("Custom commands (user config)", classes="help-section")
                 for command in self._commands:
-                    # User-sourced strings are escaped: they must render
-                    # literally, never as markup.
-                    key = markup_escape(command.key)
-                    description = markup_escape(
-                        command.description or command.command
-                    )
-                    yield Static(
-                        f"  [bold $primary]{key}[/bold $primary]  {description}",
-                        markup=True,
+                    yield from self._help_row(
+                        command.key,
+                        command.description or command.command,
                     )
             yield Label("Press Enter, Escape, or ? to close", id="hint")
 

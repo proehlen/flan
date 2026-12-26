@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Checkbox, Input, Static, TabbedContent
+from textual.widgets import Checkbox, Input, Label, TabbedContent
 from textual.widgets._tree import TreeNode
 
 from flan.app import FlanApp, FlanTree
@@ -492,28 +492,26 @@ async def test_help_lists_standard_actions_and_new_agents_key(
         await pilot.press("question_mark")
         await pilot.pause()
         assert isinstance(app.screen, HelpModal)
-        contents = [str(static.content) for static in app.screen.query(Static)]
+        # Help entries are two-column rows: a .help-key Label and a
+        # .help-desc Label inside a .help-row Horizontal container.
+        rows = app.screen.query(".help-row")
+        pairs = []
+        for row in rows:
+            key_label = row.query_one(".help-key", Label)
+            desc_label = row.query_one(".help-desc", Label)
+            pairs.append((str(key_label.content).strip(), str(desc_label.content)))
 
-    assert any(
-        "[bold $primary]g[/bold $primary]  Git command" in content
-        for content in contents
-    ), contents
-    assert any(
-        "[bold $primary]v[/bold $primary]  AI CLI command" in content
-        for content in contents
-    )
-    assert any(
-        "[bold $primary]E[/bold $primary]  File explorer command" in content
-        for content in contents
-    )
-    assert any(
-        "[bold $primary]A[/bold $primary]  Manage agents" in content
-        for content in contents
-    )
-    assert not any(
-        "[bold $primary]g[/bold $primary]  Manage agents" in content
-        for content in contents
-    )
+    def has_pair(key: str, desc_fragment: str) -> bool:
+        return any(
+            k == key and desc_fragment in d for k, d in pairs
+        )
+
+    assert has_pair("g", "Git command"), pairs
+    assert has_pair("v", "AI CLI command"), pairs
+    assert has_pair("E", "File explorer command"), pairs
+    assert has_pair("A", "Manage agents"), pairs
+    assert has_pair("I", "Import tasks"), pairs
+    assert not has_pair("g", "Manage agents"), pairs
 
 
 async def test_resume_row_checkboxes_mirror_ai_action_settings(
