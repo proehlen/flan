@@ -977,6 +977,59 @@ def rename_node(flan_file: FlanFile, node_id: str, label: str) -> Node:
     return node
 
 
+def reorder_node(flan_file: FlanFile, node_id: str, direction: str) -> Node:
+    """Move a folder up or down within its siblings in file order.
+
+    The node swaps places with the previous (``direction="up"``) or next
+    (``direction="down"``) node sharing the same parent, in the file's
+    node order. Nodes of other parents keep their relative positions.
+    Since the view renders child folders in file order, the swap is
+    directly visible in the TUI and persists across save/load cycles.
+
+    The root node cannot be reordered (it has no parent). For reference
+    nodes the record lives in the parent file, so pass that file.
+
+    Returns the moved node.
+
+    Raises:
+        OperationError: if the node is not found, is the root, the
+            direction is invalid, or the node is already at the
+            top/bottom of its sibling group.
+    """
+    if node_id not in flan_file.nodes:
+        raise OperationError(f"Node {node_id} not found")
+    if direction not in ("up", "down"):
+        raise OperationError(f"Invalid direction: {direction!r}")
+
+    node = flan_file.nodes[node_id]
+    if node.kind == NodeKind.ROOT or node.parent is None:
+        raise OperationError("Cannot reorder the root node")
+
+    # Candidate swap partners: sibling nodes (same parent), in file order.
+    order = list(flan_file.nodes)
+    group = [
+        nid
+        for nid in order
+        if flan_file.nodes[nid].parent == node.parent
+    ]
+    index = group.index(node_id)
+    partner_index = index - 1 if direction == "up" else index + 1
+    if partner_index < 0 or partner_index >= len(group):
+        edge = "top" if direction == "up" else "bottom"
+        raise OperationError(
+            f"Folder '{node.label}' is already at the {edge} of its group"
+        )
+
+    # Swap the two nodes' positions in the file's global node order.
+    partner_id = group[partner_index]
+    i, j = order.index(node_id), order.index(partner_id)
+    order[i], order[j] = order[j], order[i]
+    flan_file.nodes = {nid: flan_file.nodes[nid] for nid in order}
+
+    _validate_after(flan_file)
+    return node
+
+
 def set_dependencies(
     flan_file: FlanFile,
     task_id: str,
