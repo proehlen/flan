@@ -196,6 +196,7 @@ from flan.operations import (
     remove_agent,
     rename_agent,
     rename_node,
+    reorder_node,
     reorder_task,
     save_file,
     set_dependencies,
@@ -485,8 +486,8 @@ class FlanApp(App):
         Binding("left_square_bracket", "assignee_prev", "Assignee prev", show=False),
         Binding("right_square_bracket", "assignee_next", "Assignee next", show=False),
         Binding("A", "manage_agents", "Agents", show=False),
-        Binding("K", "move_task_up", "Move task up", show=False),
-        Binding("J", "move_task_down", "Move task down", show=False),
+        Binding("K", "move_task_up", "Move task/folder up", show=False),
+        Binding("J", "move_task_down", "Move task/folder down", show=False),
         Binding("slash", "search", "Search", show=False),
         Binding("G", "goto_id", "Go to ID", show=False),
     ]
@@ -2145,30 +2146,43 @@ class FlanApp(App):
         self._reload(focus_id=task.id)
 
     # ------------------------------------------------------------------
-    # Task reordering (shift+k / shift+j)
+    # Reordering (shift+k / shift+j)
     # ------------------------------------------------------------------
 
     def action_move_task_up(self) -> None:
-        """Move the selected new task up within its group (key: K, shift+k)."""
+        """Move the selected task or folder up within its group (key: K, shift+k)."""
         self._reorder_selected("up")
 
     def action_move_task_down(self) -> None:
-        """Move the selected new task down within its group (key: J, shift+j)."""
+        """Move the selected task or folder down within its group (key: J, shift+j)."""
         self._reorder_selected("down")
 
     def _reorder_selected(self, direction: str) -> None:
-        """Swap the selected new task with its neighbour in file order.
+        """Swap the selected task or folder with its neighbour in file order.
 
-        Only new tasks can be reordered. The new order is written to the
-        flan file immediately, so it persists across save/load cycles and
-        the cursor follows the moved task.
+        Only new tasks can be reordered; they swap with the previous/next
+        new task in the same folder. Folders swap with the previous/next
+        sibling folder under the same parent. The new order is written to
+        the flan file immediately, so it persists across save/load cycles
+        and the cursor follows the moved item.
         """
         if not self._editing_allowed():
             return
         view = self._selected()
-        if view is None or view.is_show_more or not view.is_task or view.task is None:
-            self.notify("Select a task to reorder", severity="error")
+        if view is None or view.is_show_more:
+            self.notify("Select a task or folder to reorder", severity="error")
             return
+        if view.is_task:
+            if view.task is None:
+                self.notify("Select a task or folder to reorder", severity="error")
+                return
+            self._reorder_task(view, direction)
+        else:
+            self._reorder_folder(view, direction)
+
+    def _reorder_task(self, view: ViewNode, direction: str) -> None:
+        """Reorder the selected new task within its status group."""
+        assert view.task is not None
         flan_file = view.flan_file
         fresh = self._check_freshness(flan_file, [view.task.id])
         if fresh is None:
@@ -2184,6 +2198,31 @@ class FlanApp(App):
             return
         self._save_and_track(fresh)
         self._reload(focus_id=task.id)
+
+    def _reorder_folder(self, view: ViewNode, direction: str) -> None:
+        """Reorder the selected folder within its sibling group.
+
+        For a reference subtree root (boundary node) the node record lives
+        in the parent file, so the reorder happens there (owner_file).
+        """
+        if view.node is None:
+            self.notify("Select a task or folder to reorder", severity="error")
+            return
+        owner = view.owner_file
+        fresh = self._check_freshness(owner, [view.node.id])
+        if fresh is None:
+            return
+        try:
+            node = reorder_node(fresh, view.node.id, direction)
+        except OperationError as error:
+            # Routine feedback: root node, or already at the group edge.
+            self.notify(str(error), severity="warning")
+            return
+        except ValidationError as error:
+            self._show_error("Reorder failed", str(error))
+            return
+        self._save_and_track(fresh)
+        self._reload(focus_id=node.id)
 
     # ------------------------------------------------------------------
     # Assignee cycling ([ and ])

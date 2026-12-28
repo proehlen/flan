@@ -37,6 +37,7 @@ from flan.operations import (
     move_node,
     move_task,
     rename_node,
+    reorder_node,
     reorder_task,
     set_dependencies,
     set_task_status,
@@ -620,6 +621,142 @@ def test_reorder_task_persists_across_save_load(tmp_path: Path) -> None:
     loaded = load(ff.path)
 
     assert _labels_in_file_order(loaded) == ["B", "A", "C"]
+
+
+# ---------------------------------------------------------------------------
+# Reorder node (folders, within their sibling group)
+# ---------------------------------------------------------------------------
+
+
+def _node_labels_in_file_order(ff: FlanFile) -> list[str]:
+    """Node labels in the file's node order."""
+    return [n.label for n in ff.nodes.values()]
+
+
+def test_reorder_node_move_down(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    a = _add_virtual(ff, root_id, "A")
+    _add_virtual(ff, root_id, "B")
+    _add_virtual(ff, root_id, "C")
+
+    reorder_node(ff, a.id, "down")
+
+    assert _node_labels_in_file_order(ff) == ["root", "B", "A", "C"]
+
+
+def test_reorder_node_move_up(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    _add_virtual(ff, root_id, "A")
+    _add_virtual(ff, root_id, "B")
+    c = _add_virtual(ff, root_id, "C")
+
+    reorder_node(ff, c.id, "up")
+
+    assert _node_labels_in_file_order(ff) == ["root", "A", "C", "B"]
+
+
+def test_reorder_node_up_at_top_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    a = _add_virtual(ff, root_id, "A")
+    _add_virtual(ff, root_id, "B")
+
+    with pytest.raises(OperationError, match="already at the top"):
+        reorder_node(ff, a.id, "up")
+
+    assert _node_labels_in_file_order(ff) == ["root", "A", "B"]
+
+
+def test_reorder_node_down_at_bottom_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    _add_virtual(ff, root_id, "A")
+    b = _add_virtual(ff, root_id, "B")
+
+    with pytest.raises(OperationError, match="already at the bottom"):
+        reorder_node(ff, b.id, "down")
+
+    assert _node_labels_in_file_order(ff) == ["root", "A", "B"]
+
+
+def test_reorder_node_single_folder_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    only = _add_virtual(ff, ff.root.id, "Only")
+
+    with pytest.raises(OperationError, match="already at the top"):
+        reorder_node(ff, only.id, "up")
+    with pytest.raises(OperationError, match="already at the bottom"):
+        reorder_node(ff, only.id, "down")
+
+
+def test_reorder_node_root_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    _add_virtual(ff, ff.root.id, "A")
+
+    with pytest.raises(OperationError, match="root node"):
+        reorder_node(ff, ff.root.id, "down")
+
+
+def test_reorder_node_unknown_node_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+
+    with pytest.raises(OperationError, match="not found"):
+        reorder_node(ff, "nonexistent", "up")
+
+
+def test_reorder_node_invalid_direction_raises(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    node = _add_virtual(ff, ff.root.id, "A")
+
+    with pytest.raises(OperationError, match="Invalid direction"):
+        reorder_node(ff, node.id, "sideways")
+
+
+def test_reorder_node_swaps_only_within_same_parent(tmp_path: Path) -> None:
+    """Reordering skips nodes that have a different parent."""
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    other = _add_virtual(ff, root_id, "Other")
+    a = _add_virtual(ff, root_id, "A")
+    nested = _add_virtual(ff, other.id, "Nested")
+    b = _add_virtual(ff, root_id, "B")
+    # File order: root, Other, A, Nested, B
+
+    reorder_node(ff, a.id, "down")
+
+    # A swaps with B (the next node with the same parent), jumping over
+    # the nested node in file order.
+    assert _node_labels_in_file_order(ff) == ["root", "Other", "B", "Nested", "A"]
+    # The nested node keeps its parent.
+    assert ff.nodes[nested.id].parent == other.id
+
+
+def test_reorder_node_nested_siblings(tmp_path: Path) -> None:
+    """Folders under a non-root parent reorder among themselves."""
+    ff = _make_file(tmp_path)
+    parent = _add_virtual(ff, ff.root.id, "Parent")
+    a = _add_virtual(ff, parent.id, "A")
+    _add_virtual(ff, parent.id, "B")
+
+    reorder_node(ff, a.id, "down")
+
+    assert _node_labels_in_file_order(ff) == ["root", "Parent", "B", "A"]
+
+
+def test_reorder_node_persists_across_save_load(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    root_id = ff.root.id
+    a = _add_virtual(ff, root_id, "A")
+    _add_virtual(ff, root_id, "B")
+    _add_virtual(ff, root_id, "C")
+    reorder_node(ff, a.id, "down")
+    save(ff)
+
+    loaded = load(ff.path)
+
+    assert _node_labels_in_file_order(loaded) == ["root", "B", "A", "C"]
 
 
 # ---------------------------------------------------------------------------

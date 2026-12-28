@@ -829,6 +829,84 @@ async def test_reorder_key_at_group_edge_keeps_order(tmp_path: Path) -> None:
         assert _tree_task_labels(tree) == ["A", "B"]
 
 
+async def test_shift_j_moves_folder_down(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder_a = _virtual("A", root.id)
+    folder_b = _virtual("B", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder_a, folder_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node_a = _find_node(tree, lambda v: not v.is_task and v.label == "A")
+        tree.move_cursor(node_a)
+        await _settle(pilot)
+
+        await pilot.press("J")
+        await _settle(pilot)
+
+        assert [n.label for n in load(flan_path).nodes.values()] == [
+            "parent",
+            "B",
+            "A",
+        ]
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == folder_a.id
+
+
+async def test_shift_k_moves_folder_up(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder_a = _virtual("A", root.id)
+    folder_b = _virtual("B", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder_a, folder_b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        node_b = _find_node(tree, lambda v: not v.is_task and v.label == "B")
+        tree.move_cursor(node_b)
+        await _settle(pilot)
+
+        await pilot.press("K")
+        await _settle(pilot)
+
+        assert [n.label for n in load(flan_path).nodes.values()] == [
+            "parent",
+            "B",
+            "A",
+        ]
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == folder_b.id
+
+
+async def test_reorder_key_on_root_folder_keeps_order(tmp_path: Path) -> None:
+    root = _root("parent")
+    folder_a = _virtual("A", root.id)
+    flan_path = tmp_path / "flan.toml"
+    _write_flan(flan_path, [root, folder_a])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", FlanTree)
+        root_node = _find_node(tree, lambda v: not v.is_task and v.label == "parent")
+        tree.move_cursor(root_node)
+        await _settle(pilot)
+
+        # The root folder cannot be reordered; nothing changes.
+        await pilot.press("J")
+        await pilot.press("K")
+        await _settle(pilot)
+
+        assert [n.label for n in load(flan_path).nodes.values()] == ["parent", "A"]
+
+
 async def test_copy_id_key_copies_full_task_id_to_clipboard(tmp_path: Path) -> None:
     root = _root("parent")
     task = _task("Copy me", root.id)

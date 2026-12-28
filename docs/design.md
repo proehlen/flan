@@ -556,15 +556,19 @@ Default suggestion: `./<slugified-label>`, created if missing.
   completed-task visibility (completed and deferred tasks contribute 0
   either way), the target expansion state is computed from the current
   view tree before reloading.
-- **Manual task reordering:** new tasks can be reordered within their
+- **Manual reordering:** new tasks can be reordered within their
   status group with `shift+k` (move up) and `shift+j` (move down) —
   capitals follow the vim `j`/`k` direction convention. The task swaps
   places with the previous/next new task in the same folder, in file
   order; tasks of other folders or statuses keep their relative
-  positions. The new order is written to the flan file immediately, so
-  it is stable across save/load cycles, and newly added tasks (`a`)
-  always appear at the end of their group. Implemented and completed
-  tasks keep their existing sort orders and cannot be reordered.
+  positions. Folders can be reordered the same way: a folder swaps
+  with the previous/next sibling folder under the same parent (the
+  root folder cannot be reordered; a reference folder is reordered in
+  the parent file that holds its record). The new order is written to
+  the flan file immediately, so it is stable across save/load cycles,
+  and newly added tasks (`a`) always appear at the end of their group.
+  Implemented and completed tasks keep their existing sort orders and
+  cannot be reordered.
 - **Session state persistence:** the TUI remembers which folders were
   expanded, the cursor position, and completed-task visibility settings
   across sessions. State is stored per flan file in the XDG state directory
