@@ -303,29 +303,23 @@ async def capture_screenshots() -> None:
         expand_all(tree.root)
         await pilot.pause()
 
-        # Screenshot 1: Main tree view — fully expanded, root selected
-        tree.move_cursor(tree.root)
-        await pilot.pause()
-        app.save_screenshot(filename="01-main-view.svg", path=str(OUTPUT_DIR))
-        print(f"Saved {OUTPUT_DIR / '01-main-view.svg'}")
-
-        # Screenshot 2: Select a task with rich detail (JWT auth task)
+        # Screenshot 1: Main view — task selected showing tree + detail pane
         task_node = _find_task_node(tree, "Implement JWT authentication")
         if task_node:
             tree.move_cursor(task_node)
             await pilot.pause()
-        app.save_screenshot(filename="02-task-detail.svg", path=str(OUTPUT_DIR))
-        print(f"Saved {OUTPUT_DIR / '02-task-detail.svg'}")
+        app.save_screenshot(filename="01-main-view.svg", path=str(OUTPUT_DIR))
+        print(f"Saved {OUTPUT_DIR / '01-main-view.svg'}")
 
-        # Screenshot 3: Help dialog
+        # Screenshot 2: Help dialog
         await pilot.press("question_mark")
         await pilot.pause()
-        app.save_screenshot(filename="03-help-dialog.svg", path=str(OUTPUT_DIR))
-        print(f"Saved {OUTPUT_DIR / '03-help-dialog.svg'}")
+        app.save_screenshot(filename="02-help-dialog.svg", path=str(OUTPUT_DIR))
+        print(f"Saved {OUTPUT_DIR / '02-help-dialog.svg'}")
         await pilot.press("escape")
         await pilot.pause()
 
-        # Screenshot 4: Search dialog with results
+        # Screenshot 3: Search dialog with results
         await pilot.press("slash")
         await pilot.pause()
         # Type a search query — results update live (debounced 150ms)
@@ -333,8 +327,8 @@ async def capture_screenshots() -> None:
         # Wait for the debounce + search to complete
         await asyncio.sleep(0.5)
         await pilot.pause()
-        app.save_screenshot(filename="04-search.svg", path=str(OUTPUT_DIR))
-        print(f"Saved {OUTPUT_DIR / '04-search.svg'}")
+        app.save_screenshot(filename="03-search.svg", path=str(OUTPUT_DIR))
+        print(f"Saved {OUTPUT_DIR / '03-search.svg'}")
         await pilot.press("escape")
         await pilot.pause()
 
