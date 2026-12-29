@@ -8,6 +8,35 @@ See [docs/design.md](docs/design.md) for the design decisions and file model.
 See [docs/import-format.md](docs/import-format.md) for the JSON task import
 format (TUI key `I`).
 
+## Screenshots
+
+### Task tree with detail pane
+
+Folders show open-task counts, tasks display status markers (⚒ implemented
+with commit hash, ✓ complete, ⏳ deferred), and assignees appear as `[name]`
+prefixes. The detail pane shows the selected item's full information.
+
+![Flan main view](docs/screenshots/01-main-view.png)
+
+### Task detail
+
+Selecting a task shows its description, status, assignee, dates, dependencies,
+and the file it lives in.
+
+![Task detail view](docs/screenshots/02-task-detail.png)
+
+### Live search
+
+Press `/` to search across all loaded files. Results update as you type.
+
+![Search dialog](docs/screenshots/04-search.png)
+
+### Keybinding help
+
+Press `?` for the full keybinding reference.
+
+![Help dialog](docs/screenshots/03-help-dialog.png)
+
 ## Development
 
 Enter the nix devshell (provides Python 3.14 and uv):
