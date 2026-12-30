@@ -34,7 +34,7 @@ Key bindings (press ? in the TUI for a full help dialog):
   detached. Custom keys override built-in bindings; ? lists them.
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
-- z: focus mode (hide completed, collapse empty folders, expand active ones)
+- z: cycle focus modes (open tasks → folders without tasks → off)
 - /: search tasks across all loaded files (jump to result in tree)
 - G: go to task by ID (full UUID or short prefix)
 - i: create a first flan file (only offered when no file is found)
@@ -506,6 +506,8 @@ class FlanApp(App):
         # Completed task visibility: hidden entirely, or per-folder expanded.
         self._hide_completed: bool = False
         self._expanded_completed: set[str] = set()
+        # Focus mode cycling state: 0=off, 1=open tasks, 2=folders without tasks.
+        self._focus_mode: int = 0
         # Whether session state has been loaded from disk (one-time on bootstrap).
         self._session_loaded: bool = False
         # Cut/paste clipboard: the item marked for moving, or None.
@@ -2949,20 +2951,27 @@ class FlanApp(App):
         return ids
 
     def action_focus(self) -> None:
-        """Focus mode: show only open tasks, hide everything else (key: z).
+        """Cycle focus modes (key: z).
 
-        One keypress:
-        1. Hides all completed tasks (same as H cycling to "hidden").
-        2. Collapses every folder with zero non-completed, non-deferred
-           tasks in its subtree (its ``open_count`` is 0).
-        3. Expands all other folders to reveal new and implemented tasks.
+        Three modes, cycled on each press:
 
-        The root folder always stays expanded. ``open_count`` is independent
-        of completed-task visibility (completed and deferred tasks contribute
-        0 either way), so the current view tree is sufficient to compute the
-        target expansion state before reloading. Deferred tasks (begin date
-        in the future) are treated as not ready to start and do not cause a
-        folder to be expanded.
+        1. **Open tasks** (first press): hides all completed tasks, collapses
+           every folder with zero non-completed, non-deferred tasks in its
+           subtree (``open_count == 0``), and expands all other folders to
+           reveal new and implemented tasks. The root always stays expanded.
+
+        2. **Folders without tasks** (second press): collapses everything,
+           then expands each folder that contains only other folders and no
+           direct tasks. Combined with folder status lines (git status),
+           this gives a clean view of the folder hierarchy for verifying
+           merge/push state. Folder kind (real or virtual) is irrelevant.
+
+        3. **Off** (third press): restores the default view — completed
+           tasks visible again, expansion state left as-is.
+
+        ``open_count`` is independent of completed-task visibility, so the
+        current view tree is sufficient to compute target expansion state
+        before reloading.
         """
         if isinstance(self.screen, ModalScreen):
             return
@@ -2976,22 +2985,56 @@ class FlanApp(App):
             else None
         )
 
-        # Compute target expansion: root + every folder with open tasks.
-        expanded: set[str] = {self.view_root.id}
-        stack = [self.view_root]
-        while stack:
-            view = stack.pop()
-            for child in view.children:
-                if not child.is_task and not child.is_show_more:
-                    if child.open_count > 0:
-                        expanded.add(child.id)
-                    stack.append(child)
+        self._focus_mode = (self._focus_mode + 1) % 3
 
-        self._hide_completed = True
-        self._expanded_completed.clear()
-        self._expanded_ids = expanded
-        self._reload(focus_id=cursor_id)
-        self.notify("Focus: open tasks only", timeout=2)
+        if self._focus_mode == 1:
+            # Mode 1: focus on open tasks.
+            expanded: set[str] = {self.view_root.id}
+            stack = [self.view_root]
+            while stack:
+                view = stack.pop()
+                for child in view.children:
+                    if not child.is_task and not child.is_show_more:
+                        if child.open_count > 0:
+                            expanded.add(child.id)
+                        stack.append(child)
+
+            self._hide_completed = True
+            self._expanded_completed.clear()
+            self._expanded_ids = expanded
+            self._reload(focus_id=cursor_id)
+            self.notify("Focus: open tasks only", timeout=2)
+
+        elif self._focus_mode == 2:
+            # Mode 2: expand folders that contain only folders, no tasks.
+            expanded = {self.view_root.id}
+            stack = [self.view_root]
+            while stack:
+                view = stack.pop()
+                has_direct_tasks = any(c.is_task for c in view.children)
+                has_child_folders = any(
+                    not c.is_task and not c.is_show_more for c in view.children
+                )
+                if not has_direct_tasks and has_child_folders:
+                    expanded.add(view.id)
+                for child in view.children:
+                    if not child.is_task and not child.is_show_more:
+                        stack.append(child)
+
+            self._hide_completed = True
+            self._expanded_completed.clear()
+            self._expanded_ids = expanded
+            # Focus the root: passing a task's ID would cause _reload to
+            # expand its ancestors, defeating the collapsed state.
+            self._reload(focus_id=self.view_root.id)
+            self.notify("Focus: folders without tasks", timeout=2)
+
+        else:
+            # Mode 0: off — restore default completed-task visibility.
+            self._hide_completed = False
+            self._expanded_completed.clear()
+            self._reload(focus_id=cursor_id)
+            self.notify("Focus: off", timeout=2)
 
     # ------------------------------------------------------------------
     # Search

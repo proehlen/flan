@@ -1377,6 +1377,151 @@ async def test_focus_key_noop_when_modal_open(tmp_path: Path) -> None:
         assert isinstance(app.screen, HelpModal)
 
 
+async def test_focus_mode_cycles_through_three_states(tmp_path: Path) -> None:
+    """z cycles: off → open tasks → folders without tasks → off."""
+    root = _root("parent")
+    # Folder with open tasks.
+    active = _virtual("active", root.id)
+    # Folder with only completed tasks.
+    done_folder = _virtual("done-folder", root.id)
+    # Container folder: only subfolders, no direct tasks.
+    container = _virtual("container", root.id)
+    # Leaf folder inside container, has tasks.
+    leaf = _virtual("leaf", container.id)
+
+    task_new = _task("New task", active.id, status=TaskStatus.NEW)
+    task_done = _task("Done A", done_folder.id, status=TaskStatus.COMPLETE)
+    task_leaf = _task("Leaf task", leaf.id, status=TaskStatus.NEW)
+
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, active, done_folder, container, leaf],
+        [task_new, task_done, task_leaf],
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        # Initial state: focus mode off.
+        assert app._focus_mode == 0
+
+        # First z: focus on open tasks.
+        await pilot.press("z")
+        await _settle(pilot)
+        assert app._focus_mode == 1
+        labels = _tree_labels(tree)
+        assert not any("Done A" in l for l in labels)  # completed hidden
+        assert any("New task" in l for l in labels)
+        assert any("Leaf task" in l for l in labels)
+
+        # Second z: folders without tasks.
+        await pilot.press("z")
+        await _settle(pilot)
+        assert app._focus_mode == 2
+        labels = _tree_labels(tree)
+        # Completed tasks still hidden (removed from view).
+        assert not any("Done A" in l for l in labels)
+        # Container is expanded (only subfolders, no direct tasks).
+        container_node = _find_node(tree, lambda v: v.label == "container")
+        assert container_node.is_expanded
+        # Leaf is collapsed (it has direct tasks).
+        leaf_node = _find_node(tree, lambda v: v.label == "leaf")
+        assert not leaf_node.is_expanded
+        # Active is collapsed (it has direct tasks).
+        active_node = _find_node(tree, lambda v: v.label == "active")
+        assert not active_node.is_expanded
+        # Done-folder is collapsed (it has direct tasks, albeit completed).
+        done_node = _find_node(tree, lambda v: v.label == "done-folder")
+        assert not done_node.is_expanded
+
+        # Third z: back to off.
+        await pilot.press("z")
+        await _settle(pilot)
+        assert app._focus_mode == 0
+        labels = _tree_labels(tree)
+        # Completed tasks visible again.
+        assert any("Done A" in l for l in labels)
+
+
+async def test_focus_mode_folders_without_tasks_nested_containers(tmp_path: Path) -> None:
+    """Mode 2 expands nested container folders (folders of folders)."""
+    root = _root("parent")
+    # Level 1 container: only subfolders.
+    level1 = _virtual("level1", root.id)
+    # Level 2 container: only subfolders.
+    level2 = _virtual("level2", level1.id)
+    # Level 3: has tasks.
+    level3 = _virtual("level3", level2.id)
+    # Another folder directly under root with tasks.
+    direct = _virtual("direct", root.id)
+
+    task_l3 = _task("Task L3", level3.id, status=TaskStatus.NEW)
+    task_direct = _task("Task direct", direct.id, status=TaskStatus.NEW)
+
+    _write_flan(
+        tmp_path / "flan.toml",
+        [root, level1, level2, level3, direct],
+        [task_l3, task_direct],
+    )
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        # Press z twice to get to mode 2.
+        await pilot.press("z")
+        await _settle(pilot)
+        await pilot.press("z")
+        await _settle(pilot)
+
+        assert app._focus_mode == 2
+
+        # level1 and level2 are containers (no direct tasks) → expanded.
+        level1_node = _find_node(tree, lambda v: v.label == "level1")
+        level2_node = _find_node(tree, lambda v: v.label == "level2")
+        assert level1_node.is_expanded
+        assert level2_node.is_expanded
+
+        # level3 has tasks → collapsed.
+        level3_node = _find_node(tree, lambda v: v.label == "level3")
+        assert not level3_node.is_expanded
+
+        # direct has tasks → collapsed.
+        direct_node = _find_node(tree, lambda v: v.label == "direct")
+        assert not direct_node.is_expanded
+
+
+async def test_focus_mode_folders_without_tasks_root_with_tasks(tmp_path: Path) -> None:
+    """Mode 2: root has direct tasks, so it stays expanded but children are collapsed."""
+    root = _root("parent")
+    child = _virtual("child", root.id)
+    task_root = _task("Root task", root.id, status=TaskStatus.NEW)
+    task_child = _task("Child task", child.id, status=TaskStatus.NEW)
+
+    _write_flan(tmp_path / "flan.toml", [root, child], [task_root, task_child])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+
+        await pilot.press("z")
+        await _settle(pilot)
+        await pilot.press("z")
+        await _settle(pilot)
+
+        assert app._focus_mode == 2
+
+        # Root always stays expanded.
+        assert tree.root.is_expanded
+        # Child has tasks → collapsed.
+        child_node = _find_node(tree, lambda v: v.label == "child")
+        assert not child_node.is_expanded
+
+
 async def test_show_more_node_detail_panel(tmp_path: Path) -> None:
     root = _root("parent")
     tasks = [
