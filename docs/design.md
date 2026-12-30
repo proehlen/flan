@@ -548,14 +548,23 @@ Default suggestion: `./<slugified-label>`, created if missing.
   selection. This is the dedicated path for ID-based navigation, kept
   separate from `/` search so that UUID hex characters don't pollute
   full-text search results.
-- **Focus mode (`z`):** a single keypress that hides all completed tasks
-  (same as `H` cycling to "hidden"), collapses every folder whose subtree
-  has zero non-completed, non-deferred tasks (`open_count == 0`), and
-  expands all other folders to reveal new and implemented tasks. The root
-  folder always stays expanded. Since `open_count` is independent of
-  completed-task visibility (completed and deferred tasks contribute 0
-  either way), the target expansion state is computed from the current
-  view tree before reloading.
+- **Focus modes (`z`):** cycles through three modes on each press:
+  1. **Open tasks** — hides all completed tasks (same as `H` cycling to
+     "hidden"), collapses every folder whose subtree has zero
+     non-completed, non-deferred tasks (`open_count == 0`), and expands
+     all other folders to reveal new and implemented tasks. The root
+     folder always stays expanded.
+  2. **Folders without tasks** — collapses everything, then expands each
+     folder that contains only other folders and no direct tasks. Combined
+     with folder status lines (git status), this gives a clean view of the
+     folder hierarchy for verifying merge/push state. Folder kind (real or
+     virtual) is irrelevant to the logic.
+  3. **Off** — restores default completed-task visibility; expansion state
+     is left as-is.
+
+  Since `open_count` is independent of completed-task visibility (completed
+  and deferred tasks contribute 0 either way), the target expansion state
+  is computed from the current view tree before reloading.
 - **Manual reordering:** new tasks can be reordered within their
   status group with `shift+k` (move up) and `shift+j` (move down) —
   capitals follow the vim `j`/`k` direction convention. The task swaps
