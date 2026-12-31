@@ -1677,6 +1677,29 @@ SettingsModal #dialog {
                                         id="action-ai-resume-close",
                                         disabled=True,
                                     )
+                                yield Checkbox(
+                                    "Generate & record a session ID before "
+                                    "starting a new session",
+                                    value=(
+                                        action.generate_session_id
+                                        if action
+                                        else False
+                                    ),
+                                    id="action-ai-generate-session-id",
+                                )
+                                yield Label(
+                                    "Records a freshly generated UUID as the "
+                                    "selected task's session ID before running "
+                                    "the command above, so {session_id} expands "
+                                    "to it — pair with a command like "
+                                    "vibe --session-id {session_id} '/flan "
+                                    "please pick up {id}'. New sessions always "
+                                    "get a fresh ID (the AI CLI refuses to "
+                                    "reuse a saved one); Resume reuses the "
+                                    "recorded ID. Tasks only — folders show a "
+                                    "warning and run nothing.",
+                                    classes="action-label",
+                                )
                 with TabPane("Custom commands", id="commands-pane"):
                     with VerticalScroll(classes="settings-pane"):
                         yield OptionList(id="commands", markup=False)
@@ -1891,11 +1914,15 @@ SettingsModal #dialog {
             if not command:
                 continue
             resume_command: str | None = None
+            generate_session_id = False
             if spec.name == "ai":
                 raw_resume = self.query_one(
                     "#action-ai-resume-command", Input
                 ).value.strip()
                 resume_command = raw_resume or None
+                generate_session_id = self.query_one(
+                    "#action-ai-generate-session-id", Checkbox
+                ).value
             actions[spec.name] = ActionConfig(
                 command=command,
                 terminal=self.query_one(
@@ -1905,6 +1932,7 @@ SettingsModal #dialog {
                     f"#action-{spec.name}-close", Checkbox
                 ).value,
                 resume_command=resume_command,
+                generate_session_id=generate_session_id,
             )
         self.dismiss(
             SettingsResult(
