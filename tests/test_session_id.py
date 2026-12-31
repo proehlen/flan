@@ -1,19 +1,20 @@
 """Tests for AI session ID recording and resume-command behaviour."""
 
 import json
+import re
 import shlex
 import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Input
+from textual.widgets import Checkbox, Input, TabbedContent
 
 from flan.app import FlanApp, FlanTree
 from flan.cli import cli_main
 from flan.config import ActionConfig, expand_command, get_actions, set_actions
 from flan.model import FlanFile, Node, NodeKind, Source, Task, load, save
-from flan.modals import ResumeSessionModal
+from flan.modals import ResumeSessionModal, SettingsModal
 from flan.operations import set_task_session_id
 from flan.view import ViewNode
 
@@ -567,3 +568,259 @@ async def test_session_id_placeholder_in_custom_command(
 
     mock_popen.assert_called_once()
     assert mock_popen.call_args.args[0] == "echo sess-42"
+
+
+# ---------------------------------------------------------------------------
+# Config: generate_session_id parsing and serialization
+# ---------------------------------------------------------------------------
+
+
+def test_get_actions_parses_generate_session_id(
+    isolated_flan_config: Path,
+) -> None:
+    isolated_flan_config.write_text(
+        json.dumps(
+            {
+                "actions": {
+                    "ai": {
+                        "command": "vibe --session-id {session_id} {id}",
+                        "generate_session_id": True,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    actions = get_actions()
+    assert actions["ai"].generate_session_id is True
+
+
+def test_get_actions_generate_session_id_defaults_false(
+    isolated_flan_config: Path,
+) -> None:
+    isolated_flan_config.write_text(
+        json.dumps({"actions": {"ai": {"command": "vibe {id}"}}}),
+        encoding="utf-8",
+    )
+    assert get_actions()["ai"].generate_session_id is False
+
+    isolated_flan_config.write_text(
+        json.dumps(
+            {
+                "actions": {
+                    "ai": {"command": "vibe {id}", "generate_session_id": "yes"}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert get_actions()["ai"].generate_session_id is False
+
+
+def test_set_actions_round_trips_generate_session_id(
+    isolated_flan_config: Path,
+) -> None:
+    set_actions(
+        {
+            "ai": ActionConfig(
+                command="vibe --session-id {session_id} {id}",
+                generate_session_id=True,
+            )
+        }
+    )
+    saved = json.loads(isolated_flan_config.read_text())
+    assert saved["actions"]["ai"]["generate_session_id"] is True
+    assert get_actions()["ai"].generate_session_id is True
+
+
+def test_set_actions_omits_generate_session_id_when_false(
+    isolated_flan_config: Path,
+) -> None:
+    set_actions({"ai": ActionConfig(command="vibe {id}")})
+    saved = json.loads(isolated_flan_config.read_text())
+    assert "generate_session_id" not in saved["actions"]["ai"]
+
+
+# ---------------------------------------------------------------------------
+# TUI: session-ID generation on "v"
+# ---------------------------------------------------------------------------
+
+_SESSION_ID_PATTERN = re.compile(r"--session-id ([0-9a-f-]{36})")
+
+
+def _generated_session_id(command: str) -> str:
+    match = _SESSION_ID_PATTERN.search(command)
+    assert match is not None, f"no --session-id UUID in: {command}"
+    return match.group(1)
+
+
+async def test_v_generates_and_records_session_id(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Generation on, no prior ID: v records a fresh UUID and passes it."""
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": (
+                    "vibe --session-id {session_id} '/flan please pick up {id}'"
+                ),
+                "terminal": False,
+                "generate_session_id": True,
+            }
+        },
+    )
+    _, _, task = _project(tmp_path, session_id=None)
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.press("v")
+            await pilot.pause()
+
+    mock_popen.assert_called_once()
+    command = mock_popen.call_args.args[0]
+    session_id = _generated_session_id(command)
+    assert str(uuid.UUID(session_id)) == session_id  # valid hyphenated UUID
+    assert f"/flan please pick up {task.id}" in command
+    # The generated ID is persisted on the task in the flan file on disk.
+    loaded = load(tmp_path / "flan.toml")
+    assert loaded.tasks[task.id].session_id == session_id
+
+
+async def test_v_generation_refused_for_folder(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Generation needs a task: folders run nothing and write nothing."""
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": "vibe --session-id {session_id} {id}",
+                "terminal": False,
+                "generate_session_id": True,
+            }
+        },
+    )
+    _, _, task = _project(tmp_path, session_id=None)
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: not v.is_task and v.label == "website")
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.press("v")
+            await pilot.pause()
+
+    mock_popen.assert_not_called()
+    loaded = load(tmp_path / "flan.toml")
+    assert loaded.tasks[task.id].session_id is None
+
+
+async def test_v_new_session_generates_fresh_id(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """'New session' with a recorded ID generates a fresh UUID, not a reuse."""
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": "vibe --session-id {session_id} {id}",
+                "resume_command": "vibe --resume {session_id}",
+                "terminal": False,
+                "generate_session_id": True,
+            }
+        },
+    )
+    _, _, task = _project(tmp_path, session_id="sess-123")
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        await pilot.pause()
+        assert isinstance(app.screen, ResumeSessionModal)
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.click("#new-session")
+            await pilot.pause()
+
+    mock_popen.assert_called_once()
+    session_id = _generated_session_id(mock_popen.call_args.args[0])
+    assert session_id != "sess-123"
+    assert str(uuid.UUID(session_id)) == session_id
+    loaded = load(tmp_path / "flan.toml")
+    assert loaded.tasks[task.id].session_id == session_id
+
+
+async def test_v_resume_keeps_recorded_id_with_generation_on(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """'Resume' runs the resume command and leaves the recorded ID alone."""
+    _write_config(
+        isolated_flan_config,
+        actions={
+            "ai": {
+                "command": "vibe --session-id {session_id} {id}",
+                "resume_command": "vibe --resume {session_id}",
+                "terminal": False,
+                "generate_session_id": True,
+            }
+        },
+    )
+    _, _, task = _project(tmp_path, session_id="sess-123")
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test() as pilot:
+        await pilot.pause(0.1)
+        tree = app.query_one("#tree", FlanTree)
+        await _select(pilot, tree, lambda v: v.is_task)
+        await pilot.press("v")
+        await pilot.pause()
+        assert isinstance(app.screen, ResumeSessionModal)
+        with patch("flan.app.subprocess.Popen") as mock_popen:
+            await pilot.click("#resume")
+            await pilot.pause()
+
+    mock_popen.assert_called_once()
+    assert mock_popen.call_args.args[0] == "vibe --resume sess-123"
+    loaded = load(tmp_path / "flan.toml")
+    assert loaded.tasks[task.id].session_id == "sess-123"
+
+
+async def test_settings_checkbox_round_trips_generate_session_id(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """The settings checkbox persists generate_session_id via the Save button."""
+    _write_config(
+        isolated_flan_config,
+        actions={"ai": {"command": "vibe {id}", "terminal": False}},
+    )
+    root = _root("peter")
+    _write_flan(tmp_path / "flan.toml", [root])
+    app = FlanApp(start=tmp_path)
+
+    async with app.run_test(size=(140, 60)) as pilot:
+        await pilot.pause(0.1)
+        await pilot.press("S")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsModal)
+        tabs = app.screen.query_one("#settings-tabs", TabbedContent)
+        await pilot.click(tabs.get_tab("actions-pane"))
+        await pilot.pause()
+        checkbox = app.screen.query_one(
+            "#action-ai-generate-session-id", Checkbox
+        )
+        assert checkbox.value is False
+        checkbox.value = True
+        await pilot.click("#save")
+        await pilot.pause()
+
+    saved = json.loads(isolated_flan_config.read_text())
+    assert saved["actions"]["ai"]["generate_session_id"] is True
+    assert get_actions()["ai"].generate_session_id is True

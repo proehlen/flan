@@ -42,6 +42,9 @@ first usable release.
   `{session_id}` expanded), New session runs the normal AI command,
   Cancel backs out without running anything. Recorded via
   `flan session <id> <session-id>` (CLI) or the task edit form (TUI).
+  Alternatively, the AI action's `generate_session_id` option (see
+  *Standard actions*) records a freshly generated UUID automatically
+  whenever a new AI session is started from the tree.
 
 ### Agents
 
@@ -424,6 +427,23 @@ Default suggestion: `./<slugified-label>`, created if missing.
   per action, not per command. In Settings, the resume command row
   displays disabled checkboxes that mirror the main AI row's values and
   update live when they change, making the sharing visible.
+- **AI session-ID generation:** the `ai` action accepts an optional
+  `generate_session_id` flag (default false). When enabled, running the
+  normal `command` first generates a fresh UUID and records it as the
+  selected task's `session_id` (writing through to the file that owns the
+  task, guarded by the usual external-change freshness check), so
+  `{session_id}` expands to the new ID — pair it with a command like
+  `vibe --session-id {session_id} '/flan please pick up {id}'` to start
+  the AI session under an ID flan already knows, which makes the resume
+  dialog above work without manual bookkeeping. A fresh ID is generated
+  even when one is already recorded (including via New session in the
+  resume dialog), because AI CLIs such as vibe refuse to start when the
+  ID names a session they already saved; Resume keeps using the recorded
+  ID. Generation requires a selected task — folders show a warning toast
+  and run nothing, since an empty `{session_id}` would produce an invalid
+  command. The flag is edited in Settings on `S` (checkbox under the AI
+  action) and stored in the user-level config like the other action
+  settings.
 - **Additional custom command keybindings:** the user can define their own
   keys in the user-level config (`commands` list in
   `~/.config/flan/config.json` — same file, same user-level-only rule as

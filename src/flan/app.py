@@ -25,6 +25,10 @@ Key bindings (press ? in the TUI for a full help dialog):
   (standard actions with user-configured commands; unconfigured actions show
   a toast). When the AI action has a resume command configured and the
   selected task has a session ID recorded, v asks "Resume session?" first.
+  When the AI action has session-ID generation enabled, starting a new
+  session first records a freshly generated UUID on the selected task, so
+  the {session_id} placeholder expands to it (e.g. for
+  vibe --session-id {session_id}).
   R: refresh folder status lines; S: settings
 - Custom command keys: additional user-defined keybindings from the
   user-level config (~/.config/flan/config.json, "commands" list — see
@@ -111,6 +115,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -201,6 +206,7 @@ from flan.operations import (
     save_file,
     set_dependencies,
     set_task_assignee,
+    set_task_session_id,
     set_task_status,
     spawn_recurrence,
     split,
@@ -2511,7 +2517,10 @@ class FlanApp(App):
         When the selected task has a recorded ``session_id`` and the AI
         action has a ``resume_command`` configured, shows a three-way
         dialog first: Resume runs the resume command, New session runs
-        the normal command, Cancel backs out entirely.
+        the normal command, Cancel backs out entirely. When the action
+        has ``generate_session_id`` enabled, running the normal command
+        first records a freshly generated UUID on the selected task so
+        ``{session_id}`` expands to it.
         """
         self._run_standard_action("ai")
 
@@ -2550,11 +2559,65 @@ class FlanApp(App):
                 )
                 return
 
+        self._run_action_command(name, action)
+
+    def _run_action_command(self, name: str, action: ActionConfig) -> None:
+        """Run a standard action's normal command against the selection.
+
+        With ``generate_session_id`` enabled on the AI action, a fresh
+        UUID is recorded on the selected task first, so ``{session_id}``
+        expands to it; the command does not run when the ID cannot be
+        recorded.
+        """
+        if name == "ai" and action.generate_session_id:
+            if not self._generate_and_record_session_id():
+                return
         self._run_command(
             action.command,
             terminal=action.terminal,
             close_on_exit=action.close_on_exit,
         )
+
+    def _generate_and_record_session_id(self) -> bool:
+        """Generate a UUID and record it as the selected task's session ID.
+
+        Returns True when the ID was recorded (safe to run the AI
+        command), False after warning the user otherwise. A fresh ID is
+        generated even when one is already recorded: reusing an ID whose
+        session the AI CLI already saved makes it refuse to start. The
+        write goes to the file that owns the task (write-through for
+        reference subtrees), guarded by the usual freshness check.
+        """
+        view = self._selected()
+        if view is None or not view.is_task or view.task is None:
+            self.notify(
+                "Session ID generation needs a selected task",
+                severity="warning",
+            )
+            return False
+        task = view.task
+        fresh = self._check_freshness(view.flan_file, [task.id])
+        if fresh is None:
+            return False
+        session_id = str(uuid.uuid4())
+        try:
+            set_task_session_id(fresh, task.id, session_id)
+        except (OperationError, ValidationError) as error:
+            self._show_error("Save failed", str(error))
+            return False
+        self._save_and_track(fresh)
+        # Mirror the ID into the displayed model (same object the view
+        # holds) so _run_command — which re-resolves the current
+        # selection synchronously — expands {session_id} to it. The tree
+        # reloads from disk once the command has been launched.
+        task.session_id = session_id
+        self._notify_saved(
+            fresh,
+            f"Recorded session {session_id[:8]} on '{task.label}' "
+            f"({task.id[:8]})",
+        )
+        self.call_after_refresh(self._reload, focus_id=task.id)
+        return True
 
     def _on_resume_choice(
         self, result: ResumeSessionResult | None, action: ActionConfig
@@ -2573,11 +2636,8 @@ class FlanApp(App):
                 close_on_exit=action.close_on_exit,
             )
         elif result == ResumeSessionResult.NEW_SESSION:
-            self._run_command(
-                action.command,
-                terminal=action.terminal,
-                close_on_exit=action.close_on_exit,
-            )
+            # This dialog is only offered for the AI action.
+            self._run_action_command("ai", action)
 
     def _builtin_keys(self) -> set[str]:
         """All keys bound by built-in bindings (app and tree, inherited)."""
