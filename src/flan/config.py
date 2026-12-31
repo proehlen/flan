@@ -14,7 +14,9 @@ Known keys:
   ``folderstatus.py``.
 - ``actions`` (dict) — commands for standard keybindings; see
   ``ActionConfig`` and ``STANDARD_ACTIONS``. The ``ai`` action accepts an
-  optional ``resume_command`` for resuming a recorded AI session.
+  optional ``resume_command`` for resuming a recorded AI session and an
+  optional ``generate_session_id`` flag to have flan generate and record
+  a session ID before starting a new one.
 - ``commands`` (list) — additional user-defined keybindings; see ``Command``.
 
 Command templates support ``{id}``, ``{short_id}``, ``{path}``, ``{label}``
@@ -127,12 +129,25 @@ class ActionConfig:
     and ``resume_command`` is configured, pressing the action's key shows
     a three-way dialog: Resume runs ``resume_command``, New session runs
     ``command``, Cancel backs out without running anything.
+
+    ``generate_session_id`` (AI action only) defaults to False. When True,
+    running the normal ``command`` first generates a fresh UUID and
+    records it as the selected task's ``session_id`` (overwriting any
+    previous one), so ``{session_id}`` expands to the new ID — e.g. a
+    command template like ``vibe --session-id {session_id} ...`` starts
+    the AI session under an ID flan already knows, making the resume
+    dialog work without manual bookkeeping. A fresh ID is generated even
+    when one is already recorded, because reusing an ID whose session the
+    AI CLI already saved makes it refuse to start. Non-task selections
+    refuse to run with a warning, since there is no field to record the
+    ID in and ``{session_id}`` would expand empty.
     """
 
     command: str
     terminal: bool = True
     close_on_exit: bool = False
     resume_command: str | None = None
+    generate_session_id: bool = False
 
 
 ACTIONS_KEY = "actions"
@@ -220,11 +235,15 @@ def get_actions() -> dict[str, ActionConfig]:
             resume_command = None
         else:
             resume_command = resume_command.strip()
+        generate_session_id = entry.get("generate_session_id", False)
+        if not isinstance(generate_session_id, bool):
+            generate_session_id = False
         actions[name] = ActionConfig(
             command=command.strip(),
             terminal=terminal,
             close_on_exit=close_on_exit,
             resume_command=resume_command,
+            generate_session_id=generate_session_id,
         )
     return actions
 
@@ -243,6 +262,8 @@ def set_actions(actions: dict[str, ActionConfig]) -> None:
         }
         if action.resume_command is not None:
             entry["resume_command"] = action.resume_command
+        if action.generate_session_id:
+            entry["generate_session_id"] = True
         serialized[name] = entry
     if serialized:
         cfg[ACTIONS_KEY] = serialized
