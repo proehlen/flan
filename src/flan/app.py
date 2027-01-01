@@ -106,7 +106,9 @@ Task statuses: new → implemented → complete. Agents move tasks between
 new and implemented via the CLI (``flan implement``/``flan restart``,
 recording a commit hash); changing status (including to complete) is
 reserved for the human here in the TUI — via the ``c`` key to cycle, or
-via the status dropdown in the task edit form (``e``).
+via the status dropdown in the task edit form (``e``). The commit hash
+is also editable in that form (prefilled; clearing the field removes
+the recorded commit).
 """
 
 from __future__ import annotations
@@ -206,6 +208,7 @@ from flan.operations import (
     save_file,
     set_dependencies,
     set_task_assignee,
+    set_task_commit,
     set_task_session_id,
     set_task_status,
     spawn_recurrence,
@@ -1523,6 +1526,11 @@ class FlanApp(App):
                     if result.status == TaskStatus.COMPLETE:
                         spawn_recurrence(fresh, task_id)
                 verb = "Updated"
+            # The commit field is prefilled with the current hash, so this
+            # only writes when the user changed or cleared it. The status
+            # transitions above preserve the commit on their own.
+            if result.commit != task.commit:
+                task = set_task_commit(fresh, task.id, result.commit)
         except (OperationError, ValidationError) as error:
             self._show_error("Save failed", str(error))
             return
@@ -1714,6 +1722,7 @@ class FlanApp(App):
                     recurrence_interval=task.recurrence_interval,
                     recurrence_unit=task.recurrence_unit,
                     agents=list(view.flan_file.agents.values()),
+                    commit=task.commit or "",
                 ),
                 lambda result: self._on_task_form(
                     result, view.flan_file, task.node, task_id=task.id

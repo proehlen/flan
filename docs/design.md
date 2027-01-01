@@ -31,7 +31,9 @@ first usable release.
 - Optional dependencies on other tasks (intra-file only — see *Invariants*)
 - **Status**: `new` (default) → `implemented` → `complete`
 - Optional **commit** reference (hash), recorded when work is implemented
-  and the work produced a commit
+  and the work produced a commit. Editable in the task edit form (TUI) —
+  e.g. to correct the hash after cherry-picking produced a new one, or to
+  clear it
 - Optional **status_changed_at** timestamp (UTC), recorded on every status change
 - Optional **assignee** (free-text string), naming who the task is assigned
   to. Rendered in the tree as a `[assignee]` prefix before the label.
@@ -81,7 +83,10 @@ hash of the work (many tasks produce no commit, and that is fine); only
 the human marks a task `complete`, in the TUI. The commit hash
 is preserved across all status transitions — cycling a task through
 statuses (e.g. implemented → complete → new → implemented) retains the
-original commit hash. In TOML, `status` is omitted when `new` and `commit`
+original commit hash. The task edit form prefills the current hash, so
+leaving the field untouched preserves it across any status change
+submitted at the same time; editing or clearing the field overwrites or
+removes the hash. In TOML, `status` is omitted when `new` and `commit`
 when absent, keeping files clean. `status_changed_at` is recorded whenever
 the status changes and is used to sort completed tasks (most recent first);
 tasks predating the field have no timestamp and sort to the bottom.
@@ -525,12 +530,15 @@ Default suggestion: `./<slugified-label>`, created if missing.
   switched live on terminal resize at the same 80-column threshold as the
   main layout. At 80 columns or narrower it is a single column: Begin date
   and Target date share a row (the `YYYY-MM-DD (optional)` hint lives in
-  each input's placeholder), Status and Assigned to share a row, and the
-  description input is 7 rows tall. Above 80 columns it becomes two
-  columns: the left column holds the label and a description that expands
-  to fill the available vertical space; the right column stacks Begin
-  date, Target date, Status, Assigned to, Save and Cancel one per row,
-  sharing no rows, with the buttons stacked vertically at the bottom.
+  each input's placeholder), Status and Assigned to share a row, Commit
+  and AI session ID share a row, and the description input is 7 rows tall.
+  Above 80 columns it becomes two columns: the left column holds the label
+  and a description that expands to fill the available vertical space; the
+  right column stacks the remaining fields and Save/Cancel one per row,
+  with the buttons stacked vertically at the bottom. The recurrence pair
+  and the Commit / AI session ID pair stay side by side in both layouts,
+  so the commit field adds no height. The Commit field is prefilled with
+  the task's current hash when editing.
 - **Task search (`/`):** opens a modal dialog with a search input and a
   results list. Search covers **all tasks in all loaded files** (including
   reference subtrees read-through), regardless of completed-task visibility

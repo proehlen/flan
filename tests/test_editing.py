@@ -784,6 +784,110 @@ async def test_edit_task_reset_status_to_new_preserves_commit(tmp_path: Path) ->
         assert saved.tasks[task.id].commit == "abc123"
 
 
+async def test_edit_task_commit_via_form(tmp_path: Path) -> None:
+    """The edit form prefills the commit hash and saves a changed one."""
+    root = _root("my-project")
+    task = _task("My task", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("e")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, TaskFormModal)
+        # Commit field is prefilled with the current hash.
+        assert screen.query_one("#commit", Input).value == "abc123"
+
+        await _fill_task_form(pilot, app, commit="def456")
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[task.id].commit == "def456"
+        # Status is untouched by a commit-only edit.
+        assert saved.tasks[task.id].status == TaskStatus.IMPLEMENTED
+
+
+async def test_edit_task_commit_cleared_via_form(tmp_path: Path) -> None:
+    """Clearing the commit field removes the recorded hash."""
+    root = _root("my-project")
+    task = _task("My task", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("e")
+        await _settle(pilot)
+
+        await _fill_task_form(pilot, app, commit="")
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[task.id].commit is None
+
+
+async def test_edit_task_status_and_commit_together(tmp_path: Path) -> None:
+    """Changing status and commit in one submit applies both."""
+    from textual.widgets import Select
+
+    root = _root("my-project")
+    task = _task("My task", root.id, status=TaskStatus.IMPLEMENTED, commit="abc123")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task)
+        await pilot.press("e")
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, TaskFormModal)
+        screen.query_one("#status", Select).value = TaskStatus.COMPLETE
+        await _fill_task_form(pilot, app, commit="def456")
+
+        saved = load(tmp_path / "flan.toml")
+        assert saved.tasks[task.id].status == TaskStatus.COMPLETE
+        assert saved.tasks[task.id].commit == "def456"
+
+
+async def test_task_form_commit_shares_row_with_session_id(tmp_path: Path) -> None:
+    """Commit pairs with AI session ID on one row in both layouts, so the
+    commit field adds no height to the form."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    for size in ((NARROW_FORM_MAX_WIDTH, 40), (120, 40)):
+        app = FlanApp(start=tmp_path)
+        async with app.run_test(size=size) as pilot:
+            screen = await _open_task_form(pilot, app)
+            commit = screen.query_one("#commit").region
+            session = screen.query_one("#session-id").region
+            assert commit.y == session.y
+            assert commit.x < session.x
+
+
+async def test_add_task_with_commit_via_form(tmp_path: Path) -> None:
+    """A commit hash can be recorded when adding a task via the form."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("a")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="Write docs", commit="abc123")
+
+        saved = load(tmp_path / "flan.toml")
+        task = next(t for t in saved.tasks.values() if t.label == "Write docs")
+        assert task.commit == "abc123"
+        assert task.status == TaskStatus.NEW
+
+
 async def test_rename_folder_via_ui(tmp_path: Path) -> None:
     root = _root("my-project")
     folder = _virtual("Old name", root.id)
