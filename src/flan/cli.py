@@ -4,7 +4,8 @@ Subcommands (bare ``flan`` still launches the TUI):
 
 - ``flan list``      — list tasks in the governing flan file
 - ``flan show``      — show one task's full detail
-- ``flan implement`` — mark a task implemented, recording a commit hash
+- ``flan implement`` — mark a task implemented, optionally recording a
+  commit hash
 - ``flan restart``   — return a task to new (preserves the commit hash)
 - ``flan session``   — record or clear an AI session ID on a task
 
@@ -244,7 +245,12 @@ def cmd_implement(args: argparse.Namespace) -> int:
     except OperationError as e:
         raise CliError(str(e)) from e
 
-    print(f"Marked '{task.label}' ({task.id[:SHORT_ID_LENGTH]}) as implemented (commit {args.commit}).")
+    msg = f"Marked '{task.label}' ({task.id[:SHORT_ID_LENGTH]}) as implemented"
+    if args.commit:
+        msg += f" (commit {args.commit})."
+    else:
+        msg += "."
+    print(msg)
     return 0
 
 
@@ -341,10 +347,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.set_defaults(func=cmd_show)
 
     p_impl = subparsers.add_parser(
-        "implement", help="Mark a task implemented, recording a commit hash."
+        "implement",
+        help="Mark a task implemented, optionally recording a commit hash.",
     )
     p_impl.add_argument("task_id", help="Full or short (prefix) task ID.")
-    p_impl.add_argument("commit", help="Reference commit hash for the work.")
+    p_impl.add_argument(
+        "commit",
+        nargs="?",
+        default=None,
+        help="Reference commit hash for the work (optional; omit when the "
+        "work produced no commit).",
+    )
     p_impl.add_argument(
         "--dir",
         default=".",

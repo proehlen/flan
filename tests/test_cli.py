@@ -193,6 +193,39 @@ def test_implement_unknown_id(project: Path, capsys: pytest.CaptureFixture) -> N
     assert all(t.status == TaskStatus.NEW for t in loaded.tasks.values())
 
 
+def test_implement_without_commit(project: Path, capsys: pytest.CaptureFixture) -> None:
+    """The commit argument is optional; omitting it leaves commit unset."""
+    ff = load(project / "flan.toml")
+    task = next(t for t in ff.tasks.values() if t.label == "Fix login bug")
+
+    code, out, _ = run_cli(capsys, ["implement", task.id[:8], "--dir", str(project)])
+    assert code == 0
+    assert "implemented" in out
+
+    loaded = load(project / "flan.toml")
+    updated = loaded.tasks[task.id]
+    assert updated.status == TaskStatus.IMPLEMENTED
+    assert updated.commit is None
+
+
+def test_implement_without_commit_preserves_existing(
+    project: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Re-running implement without a commit keeps a previously recorded hash."""
+    ff = load(project / "flan.toml")
+    task = next(t for t in ff.tasks.values() if t.label == "Fix login bug")
+    assert cli_main(["implement", task.id[:8], "abc123", "--dir", str(project)]) == 0
+    capsys.readouterr()
+
+    code, _, _ = run_cli(capsys, ["implement", task.id[:8], "--dir", str(project)])
+    assert code == 0
+
+    loaded = load(project / "flan.toml")
+    updated = loaded.tasks[task.id]
+    assert updated.status == TaskStatus.IMPLEMENTED
+    assert updated.commit == "abc123"
+
+
 def test_restart_preserves_status_and_commit(
     project: Path, capsys: pytest.CaptureFixture
 ) -> None:
