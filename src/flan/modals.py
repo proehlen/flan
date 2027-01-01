@@ -139,15 +139,21 @@ class TaskFormResult:
     session_id: str | None
     recurrence_interval: int | None
     recurrence_unit: RecurrenceUnit | None
+    commit: str | None
 
 
 class TaskFormModal(ModalScreen[TaskFormResult | None]):
     """Add/edit form for a task: label, description, begin/target dates,
-    status, assignee.
+    status, assignee, commit, session ID, recurrence.
 
     Enter in a single-line field (label, dates), Ctrl+S, or the Save
     button submits; Enter in the description TextArea inserts a newline.
     Escape cancels.
+
+    The commit field holds the reference commit hash (free text, optional).
+    It is prefilled with the task's current commit when editing; clearing
+    it removes the recorded commit, and leaving it untouched preserves it
+    across any status change made in the same submit.
 
     The assignee Select offers the file's agent master list plus a blank
     option. If the current assignee is not in the master list (free text
@@ -158,13 +164,16 @@ class TaskFormModal(ModalScreen[TaskFormResult | None]):
     resize via the ``wide`` class (threshold: NARROW_FORM_MAX_WIDTH):
 
     - Narrow (<= 80 columns): a single column. Begin date and Target
-      date share a row; Status and Assigned to also share a row; the
-      "YYYY-MM-DD (optional)" hint lives in each input's placeholder
-      rather than the field label.
+      date share a row; Status and Assigned to also share a row; Commit
+      and AI session ID share a row (keeping the form's height unchanged
+      by the commit field); the "YYYY-MM-DD (optional)" hint lives in
+      each input's placeholder rather than the field label.
     - Wide (> 80 columns): two columns. The left column holds the label
       and a description that expands to fill the available vertical
-      space; the right column stacks Begin date, Target date, Status,
-      Assigned to, Save and Cancel one per row, sharing no rows.
+      space; the right column stacks the remaining fields and the
+      Save/Cancel buttons one per row. The recurrence pair (Repeat every
+      / Unit) and the Commit / AI session ID pair stay side by side in
+      both layouts, so the commit field adds no height in either layout.
     """
 
     CSS = DIALOG_CSS + """
@@ -221,8 +230,20 @@ TaskFormModal { align: center middle; }
 #recurrence-row Input, #recurrence-row Select {
     width: 100%;
 }
-/* Two-column layout: label + expanding description on the left, every
-   other field and the buttons stacked one per row on the right. */
+#commit-session-row {
+    height: auto;
+    layout: horizontal;
+}
+#commit-session-row > Vertical {
+    width: 1fr;
+    height: auto;
+}
+#commit-session-row Input {
+    width: 100%;
+}
+/* Two-column layout: label + expanding description on the left, the
+   other fields and the buttons stacked on the right (the recurrence
+   and commit/session pairs stay side by side). */
 TaskFormModal.wide #dialog {
     width: 90%;
     height: 90%;
@@ -279,6 +300,7 @@ TaskFormModal.wide #buttons Button {
         recurrence_interval: int | None = None,
         recurrence_unit: RecurrenceUnit | None = None,
         agents: list[Agent] | None = None,
+        commit: str = "",
     ) -> None:
         super().__init__()
         self._title = title
@@ -289,6 +311,7 @@ TaskFormModal.wide #buttons Button {
         self._status = status
         self._assignee = assignee
         self._session_id = session_id
+        self._commit = commit
         self._recurrence_interval = recurrence_interval
         self._recurrence_unit = recurrence_unit
         self._agents = agents or []
@@ -375,12 +398,21 @@ TaskFormModal.wide #buttons Button {
                                 value=current_assignee,
                                 id="assignee",
                             )
-                    yield Label("AI session ID (optional)")
-                    yield Input(
-                        value=self._session_id,
-                        placeholder="e.g. abc123-def456 (for resuming)",
-                        id="session-id",
-                    )
+                    with Horizontal(id="commit-session-row"):
+                        with Vertical():
+                            yield Label("Commit (optional)")
+                            yield Input(
+                                value=self._commit,
+                                placeholder="e.g. a1b2c3d4",
+                                id="commit",
+                            )
+                        with Vertical():
+                            yield Label("AI session ID (optional)")
+                            yield Input(
+                                value=self._session_id,
+                                placeholder="e.g. abc123-def456",
+                                id="session-id",
+                            )
                     yield Label("", id="error")
                     with Horizontal(id="buttons"):
                         yield Button("Save", id="save", variant="primary")
@@ -442,6 +474,7 @@ TaskFormModal.wide #buttons Button {
             None if raw_assignee == self._UNASSIGNED else str(raw_assignee)
         )
         session_id = self.query_one("#session-id", Input).value.strip() or None
+        commit = self.query_one("#commit", Input).value.strip() or None
 
         # Parse recurrence fields (only if begin_date is set)
         recurrence_interval: int | None = None
@@ -462,7 +495,7 @@ TaskFormModal.wide #buttons Button {
         self.dismiss(
             TaskFormResult(
                 label, description, begin_date, target_date, status, assignee,
-                session_id, recurrence_interval, recurrence_unit,
+                session_id, recurrence_interval, recurrence_unit, commit,
             )
         )
 

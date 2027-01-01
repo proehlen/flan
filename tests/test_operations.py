@@ -40,6 +40,7 @@ from flan.operations import (
     reorder_node,
     reorder_task,
     set_dependencies,
+    set_task_commit,
     set_task_status,
     split,
     update_task,
@@ -1589,6 +1590,57 @@ def test_status_changed_at_round_trip(tmp_path: Path) -> None:
 
     loaded = load_for_edit(ff.path)
     assert loaded.tasks[task.id].status_changed_at is not None
+
+
+# ---------------------------------------------------------------------------
+# Task commit
+# ---------------------------------------------------------------------------
+
+
+def test_set_task_commit_records_hash(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+
+    updated = set_task_commit(ff, task.id, "abc123")
+    assert updated.commit == "abc123"
+    # Status is untouched.
+    assert updated.status == TaskStatus.NEW
+
+
+def test_set_task_commit_overwrites_existing(tmp_path: Path) -> None:
+    """Correcting a hash (e.g. after cherry-picking) replaces the old one."""
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+
+    updated = set_task_commit(ff, task.id, "def456")
+    assert updated.commit == "def456"
+    assert updated.status == TaskStatus.IMPLEMENTED
+
+
+def test_set_task_commit_clear(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_status(ff, task.id, TaskStatus.IMPLEMENTED, commit="abc123")
+
+    updated = set_task_commit(ff, task.id, None)
+    assert updated.commit is None
+
+
+def test_set_task_commit_unknown_task_refused(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    with pytest.raises(OperationError, match="not found"):
+        set_task_commit(ff, str(uuid.uuid4()), "abc123")
+
+
+def test_set_task_commit_persists_through_save_load(tmp_path: Path) -> None:
+    ff = _make_file(tmp_path)
+    task = _add_task_to(ff, ff.root.id, "Task")
+    set_task_commit(ff, task.id, "abc123")
+    save_file(ff)
+
+    loaded = load_for_edit(ff.path)
+    assert loaded.tasks[task.id].commit == "abc123"
 
 
 def test_split_preserves_status_and_timestamp(tmp_path: Path) -> None:

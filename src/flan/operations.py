@@ -553,6 +553,28 @@ def set_task_session_id(
     return task
 
 
+def set_task_commit(
+    flan_file: FlanFile,
+    task_id: str,
+    commit: str | None,
+) -> Task:
+    """Set a task's reference commit hash. Pass None to clear. Returns the
+    updated task.
+
+    Unlike ``set_task_status`` — which preserves the commit across status
+    transitions and only overwrites it when a new hash is passed — this
+    overwrites the commit unconditionally. Use it to correct a recorded
+    hash (e.g. after cherry-picking produced a new one) or to remove one.
+    """
+    if task_id not in flan_file.tasks:
+        raise OperationError(f"Task {task_id} not found")
+
+    task = flan_file.tasks[task_id]
+    task.commit = commit
+    _validate_after(flan_file)
+    return task
+
+
 def set_task_status(
     flan_file: FlanFile,
     task_id: str,
