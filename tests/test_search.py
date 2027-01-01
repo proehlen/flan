@@ -1,8 +1,10 @@
 """Tests for the task search feature — matching logic and TUI integration."""
 
+import time
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import pytest
 from textual.widgets import Input, OptionList, Tree
@@ -49,6 +51,20 @@ async def _settle(pilot, rounds: int = 2) -> None:
     """Let deferred callbacks and messages process."""
     for _ in range(rounds):
         await pilot.pause(0.001)
+
+
+async def _wait_for(pilot, predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    """Poll ``predicate`` until it holds, yielding to the event loop between
+    checks so deferred callbacks and timers can fire.
+
+    Unlike ``_settle`` (which waits a fixed duration), this waits for the
+    actual condition the test cares about, making it robust under load.
+    """
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for condition")
+        await pilot.pause()
 
 
 # ---------------------------------------------------------------------------
@@ -730,26 +746,30 @@ async def test_search_selection_retained_across_invocations(tmp_path: Path) -> N
     async with app.run_test() as pilot:
         # First invocation: search, navigate to index 2, then Escape.
         await pilot.press("slash")
-        await _settle(pilot)
+        await _wait_for(pilot, lambda: isinstance(app.screen, SearchModal))
         screen = app.screen
         assert isinstance(screen, SearchModal)
         screen.query_one("#query", Input).value = "foo"
-        await pilot.pause(0.2)
-        await _settle(pilot)
+        # Wait for the debounced search to populate results (SEARCH_DEBOUNCE
+        # is 0.15s; poll until the option list reflects the query).
+        await _wait_for(
+            pilot,
+            lambda: screen.query_one("#results", OptionList).option_count == 5,
+        )
 
         option_list = screen.query_one("#results", OptionList)
         option_list.highlighted = 2
         await _settle(pilot)
         await pilot.press("escape")
-        await _settle(pilot)
+        await _wait_for(pilot, lambda: not isinstance(app.screen, SearchModal))
 
         # Second invocation: highlight should be restored to index 2.
         await pilot.press("slash")
-        await _settle(pilot)
+        await _wait_for(pilot, lambda: isinstance(app.screen, SearchModal))
         screen = app.screen
         assert isinstance(screen, SearchModal)
         option_list = screen.query_one("#results", OptionList)
-        assert option_list.option_count == 5
+        await _wait_for(pilot, lambda: option_list.option_count == 5)
         assert option_list.highlighted == 2
         assert option_list.highlighted_option is not None
         assert option_list.highlighted_option.id == tasks[2].id

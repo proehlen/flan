@@ -1,5 +1,6 @@
 """Headless tests for the Flan tree UI (M3) using Textual's run_test."""
 
+import time
 import uuid
 from datetime import date
 from pathlib import Path
@@ -121,6 +122,20 @@ async def _settle(pilot) -> None:
     """Let deferred callbacks (call_after_refresh) and messages process."""
     for _ in range(3):
         await pilot.pause(0.001)
+
+
+async def _wait_for(pilot, predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    """Poll ``predicate`` until it holds, yielding to the event loop between
+    checks so deferred callbacks and timers can fire.
+
+    Unlike ``_settle`` (which waits a fixed duration), this waits for the
+    actual condition the test cares about, making it robust under load.
+    """
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for condition")
+        await pilot.pause()
 
 
 # ---------------------------------------------------------------------------
@@ -704,22 +719,21 @@ async def test_folder_count_updates_when_task_completed(tmp_path: Path) -> None:
 
     app = FlanApp(start=tmp_path)
     async with app.run_test() as pilot:
-        await _settle(pilot)
         tree = app.query_one("#tree", Tree)
-        assert "parent (1)" in _tree_labels(tree)
+        await _wait_for(pilot, lambda: "parent (1)" in _tree_labels(tree))
 
         # new → implemented: still counts as open.
         tree.move_cursor(_find_node(tree, lambda v: v.is_task))
         await pilot.press("c")
-        await _settle(pilot)
-        assert "parent (1)" in _tree_labels(tree)
+        await _wait_for(pilot, lambda: "parent (1)" in _tree_labels(tree))
 
         # implemented → complete: no longer open, count disappears.
         await pilot.press("c")
-        await _settle(pilot)
-        labels = _tree_labels(tree)
-        assert "parent (1)" not in labels
-        assert any(l == "parent" for l in labels)
+        await _wait_for(
+            pilot,
+            lambda: "parent (1)" not in _tree_labels(tree)
+            and any(l == "parent" for l in _tree_labels(tree)),
+        )
 
 
 def _tree_task_labels(tree: Tree) -> list[str]:
