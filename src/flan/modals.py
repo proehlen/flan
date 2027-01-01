@@ -1237,6 +1237,7 @@ SearchModal { align: center middle; }
         self._initial_highlighted_id = initial_highlighted_id
         self._results: list[Task] = []
         self._search_timer: Timer | None = None
+        self._last_searched_query: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
@@ -1278,6 +1279,7 @@ SearchModal { align: center middle; }
 
     def _run_search(self, query: str) -> None:
         """Execute the search and rebuild the results list."""
+        self._last_searched_query = query
         self._results = search_tasks(self._flan_files, query)
         option_list = self.query_one("#results", OptionList)
         option_list.clear_options()
@@ -1333,6 +1335,13 @@ SearchModal { align: center middle; }
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "query":
+            # Textual fires Input.Changed on mount when the input is
+            # pre-filled with the restored query. The search already ran
+            # in on_mount and the highlight was restored — scheduling a
+            # debounced re-search here would reset the highlight to 0
+            # when the timer fires, clobbering the restored selection.
+            if event.value == self._last_searched_query:
+                return
             self._schedule_search()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
