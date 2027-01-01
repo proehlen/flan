@@ -648,9 +648,13 @@ boundary checks apply:
 
 `skills/flan/SKILL.md` (canonical copy in this repo) instructs agents:
 never hand-edit flan files, read via `list`/`show`, record work via
-`implement`, never mark `complete`. It is installed as a symlink at
-`~/.vibe/skills/flan/` so it loads in *every* project governed by a flan
-file (e.g. via `~/flan.toml`), not just in this repo.
+`implement`, never mark `complete`. It also directs agents to keep the
+recorded commit current: when further commits land on the branch after
+the initial `flan implement`, the agent re-runs `flan implement <id>
+<latest-commit>` proactively so the task always points at the final
+commit, without asking the user each time. The skill is installed as a
+symlink at `~/.vibe/skills/flan/` so it loads in *every* project governed
+by a flan file (e.g. via `~/flan.toml`), not just in this repo.
 
 ## Task import
 

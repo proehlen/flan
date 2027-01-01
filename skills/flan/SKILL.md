@@ -56,6 +56,13 @@ If you need to undo it:
 flan restart <task-id>     # back to 'new', clears the commit
 ```
 
+**Keep the recorded commit current.** If you make further commits on the
+branch after the initial `flan implement`, re-run `flan implement <id>
+<latest-commit>` to point the task at the latest relevant commit. Do this
+proactively as part of finishing the work — do not ask the user whether
+to update it. The recorded commit should always reflect the final state
+of the branch when you report back.
+
 **Never mark a task `complete`.** That transition is reserved for the
 human, who does it in the TUI. The CLI intentionally offers no command
 for it. Do not attempt to set `complete` by any other means (including
@@ -67,7 +74,10 @@ hand-editing the file).
 2. `flan show <id>` for the full description before starting.
 3. Do the work, commit it in the project's git repo.
 4. `flan implement <id> <commit-hash>` to record what you did.
-5. Report the task label, short ID, and commit hash back to the user so
+5. If you make additional commits after step 4, re-run
+   `flan implement <id> <latest-commit>` so the task always points at
+   the final commit on the branch.
+6. Report the task label, short ID, and commit hash back to the user so
    they can review and mark it complete themselves.
 
 ## Gotchas
