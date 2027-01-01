@@ -31,6 +31,7 @@ first usable release.
 - Optional dependencies on other tasks (intra-file only — see *Invariants*)
 - **Status**: `new` (default) → `implemented` → `complete`
 - Optional **commit** reference (hash), recorded when work is implemented
+  and the work produced a commit
 - Optional **status_changed_at** timestamp (UTC), recorded on every status change
 - Optional **assignee** (free-text string), naming who the task is assigned
   to. Rendered in the tree as a `[assignee]` prefix before the label.
@@ -75,8 +76,9 @@ name = "Vibe"     # human-readable display name
   that reference it — those tasks keep their free-text assignee value.
 
 Statuses track the life of a task. Agents (see *Agent interface*) may move
-a task between `new` and `implemented`, recording the commit hash of the
-work; only the human marks a task `complete`, in the TUI. The commit hash
+a task between `new` and `implemented`, optionally recording the commit
+hash of the work (many tasks produce no commit, and that is fine); only
+the human marks a task `complete`, in the TUI. The commit hash
 is preserved across all status transitions — cycling a task through
 statuses (e.g. implemented → complete → new → implemented) retains the
 original commit hash. In TOML, `status` is omitted when `new` and `commit`
@@ -164,7 +166,7 @@ begin_date = 2025-05-01    # optional; after today → task is deferred
 target_date = 2025-06-01
 depends_on = ["0194e1a2-6b40-7def-8a01-23456789abd1"]
 status = "implemented"     # omitted when "new"
-commit = "a1b2c3d4e5f6"    # recorded when implemented
+commit = "a1b2c3d4e5f6"    # optional; recorded when implemented work produced a commit
 status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status change
 assignee = "vibe"          # omitted when unassigned; free text
 session_id = "abc123"      # omitted when absent; AI session ID for resuming
@@ -629,7 +631,7 @@ boundary checks apply:
 | ------- | ------- |
 | `flan list [--json] [--all] [--status S]` | List tasks with a truncated first-line description preview; defaults to the cwd-matched node's subtree |
 | `flan show <id> [--json]` | Full task detail |
-| `flan implement <id> <commit>` | Set status `implemented`, recording the commit hash |
+| `flan implement <id> [commit]` | Set status `implemented`; the commit hash is optional — omit it when the work produced no commit |
 | `flan restart <id>` | Return to `new` (preserves the commit hash) |
 | `flan session <id> [session-id]` | Record an AI session ID on a task; omit the session ID to clear it |
 
@@ -648,13 +650,17 @@ boundary checks apply:
 
 `skills/flan/SKILL.md` (canonical copy in this repo) instructs agents:
 never hand-edit flan files, read via `list`/`show`, record work via
-`implement`, never mark `complete`. It also directs agents to keep the
-recorded commit current: when further commits land on the branch after
-the initial `flan implement`, the agent re-runs `flan implement <id>
-<latest-commit>` proactively so the task always points at the final
-commit, without asking the user each time. The skill is installed as a
-symlink at `~/.vibe/skills/flan/` so it loads in *every* project governed
-by a flan file (e.g. via `~/flan.toml`), not just in this repo.
+`implement`, never mark `complete`. The commit hash argument to
+`implement` is optional: the skill tells agents **not** to create
+commits or invent work just to have a hash to record, and to pass a
+hash only when the implementation naturally produced one. When a hash
+was recorded, the skill directs agents to keep it current: if further
+commits land on the branch after the initial `flan implement`, the
+agent re-runs `flan implement <id> <latest-commit>` proactively so the
+task always points at the final commit, without asking the user each
+time. The skill is installed as a symlink at `~/.vibe/skills/flan/` so
+it loads in *every* project governed by a flan file (e.g. via
+`~/flan.toml`), not just in this repo.
 
 ## Task import
 

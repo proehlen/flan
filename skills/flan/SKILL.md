@@ -1,6 +1,6 @@
 ---
 name: flan
-description: Load when working in a directory governed by a flan.toml file (Flan task/project management), when the user mentions flan tasks or issues, or when asked to record work against a tracked task. Provides read access to tasks and a limited write path (mark implemented with a commit) via the flan CLI.
+description: Load when working in a directory governed by a flan.toml file (Flan task/project management), when the user mentions flan tasks or issues, or when asked to record work against a tracked task. Provides read access to tasks and a limited write path (mark implemented, commit optional) via the flan CLI.
 ---
 
 # Flan
@@ -43,25 +43,32 @@ you need the full description before starting work.
 
 ## Recording work (the only write path)
 
-When you finish work on a task **and have committed it**:
+When you finish work on a task, mark it implemented:
 
 ```sh
-flan implement <task-id> <commit-hash>
+flan implement <task-id>              # no commit — most common case
+flan implement <task-id> <commit-hash> # when the work produced a commit
 ```
 
-This sets the task's status to `implemented` and records the commit hash.
+This sets the task's status to `implemented`. The commit hash is
+**optional** — many tasks (discussions, investigations, review feedback,
+questions answered) produce no commit, and that is fine. Do **not**
+create commits, or invent extra work, just to have a hash to record.
+Only pass a commit hash when the implementation naturally resulted in one.
+
 If you need to undo it:
 
 ```sh
-flan restart <task-id>     # back to 'new', clears the commit
+flan restart <task-id>     # back to 'new', preserves the commit
 ```
 
-**Keep the recorded commit current.** If you make further commits on the
-branch after the initial `flan implement`, re-run `flan implement <id>
-<latest-commit>` to point the task at the latest relevant commit. Do this
-proactively as part of finishing the work — do not ask the user whether
-to update it. The recorded commit should always reflect the final state
-of the branch when you report back.
+**Keep the recorded commit current.** This applies only when a commit
+hash was recorded. If you make further commits on the branch after the
+initial `flan implement`, re-run `flan implement <id> <latest-commit>`
+to point the task at the latest relevant commit. Do this proactively as
+part of finishing the work — do not ask the user whether to update it.
+The recorded commit should always reflect the final state of the branch
+when you report back.
 
 **Never mark a task `complete`.** That transition is reserved for the
 human, who does it in the TUI. The CLI intentionally offers no command
@@ -72,13 +79,17 @@ hand-editing the file).
 
 1. `flan list` (from the project directory) to find relevant tasks.
 2. `flan show <id>` for the full description before starting.
-3. Do the work, commit it in the project's git repo.
-4. `flan implement <id> <commit-hash>` to record what you did.
-5. If you make additional commits after step 4, re-run
-   `flan implement <id> <latest-commit>` so the task always points at
-   the final commit on the branch.
-6. Report the task label, short ID, and commit hash back to the user so
-   they can review and mark it complete themselves.
+3. Do the work. Commit it in the project's git repo **only if the work
+   naturally calls for a commit** — never commit just to satisfy this
+   workflow.
+4. `flan implement <id> [<commit-hash>]` to record what you did, passing
+   the commit hash only if one exists.
+5. If you made additional commits after step 4 and a commit hash is
+   recorded, re-run `flan implement <id> <latest-commit>` so the task
+   always points at the final commit on the branch.
+6. Report the task label and short ID back to the user (plus the commit
+   hash if one was recorded) so they can review and mark it complete
+   themselves.
 
 ## Gotchas
 
