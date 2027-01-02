@@ -3,8 +3,16 @@
 The import format is a flat JSON array of task objects. Only ``label`` is
 required; every other field is optional. Tasks are added to a single target
 node selected in the TUI (no folder hierarchies in the import file).
-Dependencies are expressed as labels and resolved against the import batch
-first, then existing tasks in the target file.
+
+Dependencies can be expressed as labels or UUIDs. Label references are
+resolved against the import batch first, then existing tasks in the target
+file. UUID references are resolved against explicit UUIDs in the batch
+first, then all task IDs in the file.
+
+Imports are all-or-nothing: the entire batch is pre-validated before any
+task is created. If any dependency is unresolvable, ambiguous, self-
+referential, or would create a cycle, the import is rejected with an
+ImportError listing all issues. No tasks are created on failure.
 
 See docs/import-format.md for the format specification.
 """
@@ -12,6 +20,7 @@ See docs/import-format.md for the format specification.
 from __future__ import annotations
 
 import json
+import uuid as uuid_module
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -31,19 +40,23 @@ class ImportTaskSpec:
     """A single task parsed from the import file."""
 
     label: str
+    uuid: str | None = None  # explicit UUID; generated if absent
     description: str | None = None
     begin_date: date | None = None
     target_date: date | None = None
     assignee: str | None = None
-    depends_on: list[str] = field(default_factory=list)  # labels, unresolved
+    depends_on: list[str] = field(default_factory=list)  # labels or UUIDs, unresolved
 
 
 @dataclass
 class ImportResult:
-    """The outcome of an import operation."""
+    """The outcome of a successful import operation.
+
+    Imports are all-or-nothing: on success all tasks are created. On
+    failure an ImportError is raised and no tasks are created.
+    """
 
     tasks: list[Task] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -81,6 +94,24 @@ def _parse_optional_str(
             f"got {type(value).__name__}"
         )
     return value
+
+
+def _parse_uuid(value: object, index: int) -> str | None:
+    """Parse an optional UUID field, validating format."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ImportError(
+            f"Task {index}: 'uuid' must be a string, "
+            f"got {type(value).__name__}"
+        )
+    try:
+        # Validate it's a well-formed UUID and normalize to canonical form
+        return str(uuid_module.UUID(value))
+    except (ValueError, AttributeError):
+        raise ImportError(
+            f"Task {index}: 'uuid' has invalid UUID {value!r}"
+        ) from None
 
 
 def parse_import_text(text: str) -> list[ImportTaskSpec]:
@@ -129,6 +160,7 @@ def parse_import_text(text: str) -> list[ImportTaskSpec]:
         specs.append(
             ImportTaskSpec(
                 label=label.strip(),
+                uuid=_parse_uuid(item.get("uuid"), i),
                 description=_parse_optional_str(item.get("description"), "description", i),
                 begin_date=_parse_date(item.get("begin_date"), "begin_date", i),
                 target_date=_parse_date(item.get("target_date"), "target_date", i),
@@ -154,6 +186,146 @@ def parse_import_file(path: Path) -> list[ImportTaskSpec]:
 # ---------------------------------------------------------------------------
 
 
+def _looks_like_uuid(s: str) -> bool:
+    """Return True if the string looks like a UUID."""
+    try:
+        uuid_module.UUID(s)
+        return True
+    except (ValueError, AttributeError):
+        return False
+
+
+def _prevalidate_import(
+    flan_file: FlanFile,
+    specs: list[ImportTaskSpec],
+) -> list[str]:
+    """Pre-validate an import batch against the target file.
+
+    Checks everything that could go wrong before any task is created:
+    duplicate/colliding UUIDs, unresolvable or ambiguous dependency
+    references, self-dependencies, and dependency cycles within the batch.
+
+    Returns a list of human-readable error messages. Empty means the
+    import is safe to proceed.
+    """
+    errors: list[str] = []
+
+    # Build batch lookup maps: label/uuid -> spec index (first occurrence).
+    batch_labels: dict[str, int] = {}
+    batch_uuids: dict[str, int] = {}
+    for i, spec in enumerate(specs):
+        if spec.label not in batch_labels:
+            batch_labels[spec.label] = i
+        if spec.uuid is not None:
+            if spec.uuid in batch_uuids:
+                errors.append(
+                    f"Task {i} ('{spec.label}'): duplicate uuid '{spec.uuid}' "
+                    f"(also used by task {batch_uuids[spec.uuid]} "
+                    f"'{specs[batch_uuids[spec.uuid]].label}')"
+                )
+            else:
+                batch_uuids[spec.uuid] = i
+
+    # Check explicit UUIDs don't collide with existing tasks or nodes.
+    for i, spec in enumerate(specs):
+        if spec.uuid is None:
+            continue
+        if spec.uuid in flan_file.tasks:
+            errors.append(
+                f"Task {i} ('{spec.label}'): uuid '{spec.uuid}' "
+                f"collides with an existing task"
+            )
+        if spec.uuid in flan_file.nodes:
+            errors.append(
+                f"Task {i} ('{spec.label}'): uuid '{spec.uuid}' "
+                f"collides with an existing node"
+            )
+
+    # Build existing task lookups.
+    existing_labels: dict[str, list[str]] = {}
+    for task in flan_file.tasks.values():
+        existing_labels.setdefault(task.label, []).append(task.id)
+    existing_task_ids = set(flan_file.tasks.keys())
+
+    # Validate each dependency reference and build the batch dependency
+    # graph (spec index -> list of spec indices) for cycle detection.
+    graph: dict[int, list[int]] = {i: [] for i in range(len(specs))}
+
+    for i, spec in enumerate(specs):
+        for dep_ref in spec.depends_on:
+            if _looks_like_uuid(dep_ref):
+                normalized = str(uuid_module.UUID(dep_ref))
+                if spec.uuid is not None and normalized == spec.uuid:
+                    errors.append(
+                        f"Task {i} ('{spec.label}'): cannot depend on itself "
+                        f"(uuid '{dep_ref}')"
+                    )
+                    continue
+                if normalized in batch_uuids:
+                    target = batch_uuids[normalized]
+                    if target != i:
+                        graph[i].append(target)
+                    continue
+                if normalized in existing_task_ids:
+                    continue  # existing task — no cycle possible through it
+                errors.append(
+                    f"Task {i} ('{spec.label}'): dependency uuid "
+                    f"'{dep_ref}' not found"
+                )
+            else:
+                if dep_ref in batch_labels:
+                    target = batch_labels[dep_ref]
+                    if target == i:
+                        errors.append(
+                            f"Task {i} ('{spec.label}'): cannot depend on "
+                            f"itself (label '{dep_ref}')"
+                        )
+                    else:
+                        graph[i].append(target)
+                    continue
+                if dep_ref in existing_labels:
+                    candidates = existing_labels[dep_ref]
+                    if len(candidates) > 1:
+                        errors.append(
+                            f"Task {i} ('{spec.label}'): dependency "
+                            f"'{dep_ref}' is ambiguous "
+                            f"({len(candidates)} existing tasks match)"
+                        )
+                    continue
+                errors.append(
+                    f"Task {i} ('{spec.label}'): dependency "
+                    f"'{dep_ref}' not found"
+                )
+
+    # Cycle detection on the batch dependency graph (DFS with recursion
+    # stack). Existing tasks can't participate in cycles with batch tasks
+    # since they can't depend on tasks that don't exist yet.
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {i: WHITE for i in range(len(specs))}
+
+    def visit(node: int, path: list[int]) -> None:
+        color[node] = GRAY
+        path.append(node)
+        for neighbor in graph[node]:
+            if color[neighbor] == GRAY:
+                cycle_start = path.index(neighbor)
+                cycle = path[cycle_start:] + [neighbor]
+                labels = [specs[idx].label for idx in cycle]
+                errors.append(
+                    f"Dependency cycle: {' -> '.join(labels)}"
+                )
+            elif color[neighbor] == WHITE:
+                visit(neighbor, path)
+        path.pop()
+        color[node] = BLACK
+
+    for i in range(len(specs)):
+        if color[i] == WHITE:
+            visit(i, [])
+
+    return errors
+
+
 def import_tasks(
     flan_file: FlanFile,
     node_id: str,
@@ -161,25 +333,43 @@ def import_tasks(
 ) -> ImportResult:
     """Import tasks into ``node_id`` of ``flan_file``.
 
-    Tasks are added in order. Dependencies (expressed as labels) are
-    resolved first against other tasks in the same import batch, then
-    against existing tasks in the file. Unresolvable or ambiguous labels
-    are skipped with a warning in the result.
+    The entire batch is pre-validated before any task is created. If any
+    issue is found (unresolvable/ambiguous dependencies, self-references,
+    UUID collisions, dependency cycles), an ImportError is raised listing
+    all problems and no tasks are created.
 
-    Returns an ImportResult with the created tasks and any warnings.
-    Raises ImportError if the target node does not exist; OperationError
-    or ValidationError from the operations layer on invariant violations.
+    Dependencies can be expressed as labels or UUIDs:
+
+    - **UUID references** (strings that parse as UUIDs) resolve against
+      explicit UUIDs in the import batch first, then existing task IDs.
+    - **Label references** (everything else) resolve against the import
+      batch first, then existing tasks in the file.
+
+    Returns an ImportResult with the created tasks.
+
+    Raises ImportError if the target node does not exist or pre-validation
+    fails; OperationError or ValidationError from the operations layer on
+    invariant violations.
     """
     if node_id not in flan_file.nodes:
         raise ImportError(f"Node {node_id} not found")
 
+    # Pre-validate the entire batch before creating anything.
+    errors = _prevalidate_import(flan_file, specs)
+    if errors:
+        raise ImportError(
+            "Import validation failed — no tasks were imported:\n"
+            + "\n".join(f"  - {e}" for e in errors)
+        )
+
     result = ImportResult()
 
-    # Label → task_id map for the batch (first occurrence wins; duplicates
-    # in the batch are allowed but only the first is referenced).
+    # Label → task_id map for the batch (first occurrence wins).
     batch_labels: dict[str, str] = {}
+    # Explicit UUID → task_id map for the batch.
+    batch_uuids: dict[str, str] = {}
 
-    # Label → [task_id] for existing tasks in the file (for dep resolution).
+    # Label → [task_id] for existing tasks (for dep resolution).
     existing_labels: dict[str, list[str]] = {}
     for task in flan_file.tasks.values():
         existing_labels.setdefault(task.label, []).append(task.id)
@@ -194,42 +384,41 @@ def import_tasks(
             begin_date=spec.begin_date,
             target_date=spec.target_date,
             assignee=spec.assignee,
+            task_id=spec.uuid,
         )
         result.tasks.append(task)
         if spec.label not in batch_labels:
             batch_labels[spec.label] = task.id
+        if spec.uuid is not None:
+            batch_uuids[spec.uuid] = task.id
 
-    # Pass 2: resolve and set dependencies.
+    # Pass 2: resolve and set dependencies. Pre-validation guarantees
+    # every reference resolves unambiguously.
     for spec, task in zip(specs, result.tasks):
         if not spec.depends_on:
             continue
         resolved: list[str] = []
-        for dep_label in spec.depends_on:
-            if dep_label == spec.label and dep_label in batch_labels:
-                # Self-reference by label — could be this task or an earlier
-                # one with the same label. Treat as self-dependency and skip.
-                if batch_labels[dep_label] == task.id:
-                    result.warnings.append(
-                        f"'{task.label}': cannot depend on itself (label '{dep_label}')"
-                    )
-                    continue
-            if dep_label in batch_labels:
-                resolved.append(batch_labels[dep_label])
-            elif dep_label in existing_labels:
-                candidates = existing_labels[dep_label]
-                if len(candidates) == 1:
-                    resolved.append(candidates[0])
+        for dep_ref in spec.depends_on:
+            if _looks_like_uuid(dep_ref):
+                normalized = str(uuid_module.UUID(dep_ref))
+                if normalized in batch_uuids:
+                    resolved.append(batch_uuids[normalized])
                 else:
-                    result.warnings.append(
-                        f"'{task.label}': dependency '{dep_label}' is ambiguous "
-                        f"({len(candidates)} existing tasks match) — skipped"
-                    )
+                    resolved.append(normalized)  # existing task ID
             else:
-                result.warnings.append(
-                    f"'{task.label}': dependency '{dep_label}' not found — skipped"
-                )
-        if resolved:
-            task.depends_on = resolved
+                if dep_ref in batch_labels:
+                    resolved.append(batch_labels[dep_ref])
+                else:
+                    # Single existing match guaranteed by pre-validation.
+                    resolved.append(existing_labels[dep_ref][0])
+        # Deduplicate while preserving order.
+        seen: set[str] = set()
+        deduped: list[str] = []
+        for dep_id in resolved:
+            if dep_id not in seen:
+                seen.add(dep_id)
+                deduped.append(dep_id)
+        task.depends_on = deduped
 
     # Final validation after all mutations.
     from flan.model import validate

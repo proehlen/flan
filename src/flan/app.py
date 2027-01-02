@@ -1681,8 +1681,6 @@ class FlanApp(App):
         self._save_and_track(fresh)
         msg = f"Imported {len(result.tasks)} task(s) into '{folder_label}'"
         self._notify_saved(fresh, msg)
-        for warning in result.warnings:
-            self.notify(warning, severity="warning", timeout=8)
         focus_id = result.tasks[0].id if result.tasks else None
         self._reload(focus_id=focus_id)
 

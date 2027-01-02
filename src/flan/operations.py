@@ -401,10 +401,23 @@ def add_task(
     session_id: str | None = None,
     recurrence_interval: int | None = None,
     recurrence_unit: RecurrenceUnit | None = None,
+    task_id: str | None = None,
 ) -> Task:
-    """Add a task to ``node_id``. Returns the new task."""
+    """Add a task to ``node_id``. Returns the new task.
+
+    If ``task_id`` is provided, it is used as the task's ID instead of
+    generating a new UUID. Raises OperationError if the ID collides with
+    an existing node or task.
+    """
     if node_id not in flan_file.nodes:
         raise OperationError(f"Node {node_id} not found")
+
+    if task_id is not None:
+        if task_id in flan_file.tasks or task_id in flan_file.nodes:
+            raise OperationError(f"ID collision: {task_id} already exists")
+        id_ = task_id
+    else:
+        id_ = _new_id()
 
     # Capture anchor day from begin_date for months/years recurrence
     anchor_day = None
@@ -417,7 +430,7 @@ def add_task(
         anchor_day = begin_date.day
 
     task = Task(
-        id=_new_id(),
+        id=id_,
         node=node_id,
         label=label,
         description=description,
