@@ -559,6 +559,99 @@ async def test_graph_cursor_row_tracks_tree_cursor(tmp_path: Path) -> None:
         assert graph._cursor_window_row == 2
 
 
+async def test_graph_click_selects_aligned_task(tmp_path: Path) -> None:
+    root = _root("parent")
+    a = _app_task("A", root.id)
+    b = _app_task("B", root.id, depends_on=[a.id])
+    _write_app_flan(tmp_path / "flan.toml", [root], [a, b])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        graph = app.query_one("#graph", GraphPane)
+        target = _find_node(tree, b.id)
+
+        clicked = await pilot.click(GraphPane, offset=(2, 2))
+        await _settle(pilot)
+
+        assert clicked
+        assert tree.cursor_node is target
+        assert graph._cursor_row == 2
+
+
+async def test_graph_click_selects_blank_folder_row_without_toggling(
+    tmp_path: Path,
+) -> None:
+    root = _root("parent")
+    folder = _virtual("Group", root.id)
+    inside = _app_task("Inside", folder.id)
+    outside = _app_task("Outside", root.id)
+    _write_app_flan(tmp_path / "flan.toml", [root, folder], [inside, outside])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        folder_node = _find_node(tree, folder.id)
+        assert not folder_node.is_expanded
+
+        clicked = await pilot.click(GraphPane, offset=(2, 1))
+        await _settle(pilot)
+
+        assert clicked
+        assert tree.cursor_node is folder_node
+        assert not folder_node.is_expanded
+
+
+async def test_graph_click_selects_completed_task_on_blank_row(
+    tmp_path: Path,
+) -> None:
+    root = _root("parent")
+    complete = _app_task("Done", root.id, status=TaskStatus.COMPLETE)
+    _write_app_flan(tmp_path / "flan.toml", [root], [complete])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        target = _find_node(tree, complete.id)
+        assert app.query_one("#graph", GraphPane)._lines[1].plain == ""
+
+        clicked = await pilot.click(GraphPane, offset=(2, 1))
+        await _settle(pilot)
+
+        assert clicked
+        assert tree.cursor_node is target
+
+
+async def test_graph_click_uses_scrolled_row_offset(tmp_path: Path) -> None:
+    root = _root("parent")
+    tasks = [_app_task(f"Task {i}", root.id) for i in range(30)]
+    _write_app_flan(tmp_path / "flan.toml", [root], tasks)
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 15)) as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        graph = app.query_one("#graph", GraphPane)
+        tree.scroll_to(y=3, animate=False)
+        await _settle(pilot)
+
+        click_y = 1
+        absolute_row = tree.scroll_offset.y + click_y
+        expected = tasks[absolute_row - 1]  # Row 0 is the root folder.
+        assert graph._top == tree.scroll_offset.y
+
+        clicked = await pilot.click(GraphPane, offset=(2, click_y))
+        await _settle(pilot)
+
+        assert clicked
+        assert tree.cursor_node is not None
+        assert tree.cursor_node.data is not None
+        assert tree.cursor_node.data.id == expected.id
+
+
 async def test_graph_updates_on_folder_expand_collapse(tmp_path: Path) -> None:
     root = _root("parent")
     folder = _virtual("Group", root.id)

@@ -317,8 +317,16 @@ class GraphPane(Widget):
     the pane renders the matching window, so graph line *y* always shows
     the same row as tree line *y*. The cursor's row is highlighted with
     a reverse-video bar across the full pane width, applied at render
-    time so terminal resizes need no content rebuild.
+    time so terminal resizes need no content rebuild. Clicking a row asks
+    the app to select the tree node at the same absolute row.
     """
+
+    class SelectRequest(Message):
+        """Ask the app to select the tree node at an absolute row."""
+
+        def __init__(self, row: int) -> None:
+            super().__init__()
+            self.row = row
 
     class ScrollRequest(Message):
         """Ask the app to scroll the tree (mouse wheel over the pane).
@@ -380,6 +388,17 @@ class GraphPane(Widget):
         if y == self._cursor_window_row:
             strip = strip.apply_style(Style(reverse=True))
         return strip
+
+    def _on_click(self, event: events.Click) -> None:
+        """Ask the app to select the tree row under the mouse."""
+        event.prevent_default()
+        event.stop()
+        offset = event.get_content_offset(self)
+        if offset is None or not 0 <= offset.y < len(self._window):
+            return
+        row = self._top + offset.y
+        if 0 <= row < len(self._lines):
+            self.post_message(self.SelectRequest(row))
 
     def _on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
         # Forward the wheel to the tree: prevent_default keeps Widget's

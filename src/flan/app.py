@@ -1008,6 +1008,14 @@ class FlanApp(App):
             return  # DOM unavailable; skip this cycle.
         graph.set_top(tree.scroll_offset.y)
 
+    def on_graph_pane_select_request(self, event: GraphPane.SelectRequest) -> None:
+        """Select the tree node aligned with a clicked graph row."""
+        tree = self.query_one("#tree", FlanTree)
+        node = tree.get_node_at_line(event.row)
+        if node is None or node.data is None or node.data.is_show_more:
+            return
+        tree.select_node(node)
+
     def on_graph_pane_scroll_request(self, event: GraphPane.ScrollRequest) -> None:
         """Forward mouse-wheel scrolling over the graph pane to the tree."""
         try:
