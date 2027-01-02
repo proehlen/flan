@@ -59,10 +59,7 @@ resolved in order:
 
 1. **Import batch (explicit UUIDs)** — another task in the same import
    file that declared an explicit `uuid` field matching this value.
-2. **Existing task IDs** — any task already in the target flan file
-   (including tasks from the same batch that were auto-assigned UUIDs).
-
-Unresolvable UUIDs are skipped with a warning.
+2. **Existing task IDs** — any task already in the target flan file.
 
 ### Label references
 
@@ -73,17 +70,26 @@ and resolved in order:
    expressing dependencies between new tasks regardless of order in the
    file.
 2. **Existing tasks** — tasks already in the target flan file. If exactly
-   one existing task has that label, it is used; if several match, the
-   dependency is skipped with a warning.
+   one existing task has that label, it is used.
 
-Unresolvable labels are skipped with a warning; the task is still
-imported. Self-dependencies (a task listing its own label or UUID) are
-skipped with a warning.
+## Validation
+
+Imports are **all-or-nothing**. The entire file is pre-validated before
+any task is created. If any issue is found, the import is rejected and
+zero tasks are added. All issues are reported together in the error
+message. Validation catches:
+
+- Unresolvable dependency references (unknown label or UUID)
+- Ambiguous label references (multiple existing tasks share the label)
+- Self-dependencies (a task listing its own label or UUID)
+- Duplicate or colliding UUIDs (within the batch or against existing
+  tasks/nodes)
+- Dependency cycles within the import batch
 
 ## Usage
 
 Select a folder in the TUI, press `I`, and enter the path to the JSON file
 (relative paths resolve against the flan file's directory). Reference
 subtrees write through to the child file, same as other editing operations.
-The imported tasks appear in the tree immediately; any dependency warnings
-are shown as notifications.
+If validation fails, an error dialog lists all problems and nothing is
+imported. Fix the file and try again.
