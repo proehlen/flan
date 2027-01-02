@@ -399,9 +399,11 @@ Default suggestion: `./<slugified-label>`, created if missing.
   the app pushes the tree's top visible row and the pane renders the
   matching window, so alignment survives scrolling; the cursor's row is
   highlighted with a reverse-video bar applied at render time, and
-  mouse-wheel over the pane scrolls the tree. The panel is hidden at 80
-  columns or narrower regardless of the toggle, and deep graphs crop at
-  the pane's width.
+  mouse-wheel over the pane scrolls the tree. Single-clicking a graph row
+  selects the aligned task or folder in the tree without expanding or
+  collapsing it, including completed tasks and folders on blank graph rows.
+  The panel is hidden at 80 columns or narrower regardless of the toggle,
+  and deep graphs crop at the pane's width.
 - **Tabbed Settings dialog:** `S` opens a 96-column-wide dialog (capped at
   95% of the screen on narrow terminals) with **Folder status**, **Standard
   actions**, and **Custom commands** tabs. Each tab scrolls independently,
