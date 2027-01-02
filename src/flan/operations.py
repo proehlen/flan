@@ -398,6 +398,7 @@ def add_task(
     target_date: date | None = None,
     depends_on: list[str] | None = None,
     assignee: str | None = None,
+    author: str | None = None,
     session_id: str | None = None,
     recurrence_interval: int | None = None,
     recurrence_unit: RecurrenceUnit | None = None,
@@ -408,6 +409,9 @@ def add_task(
     If ``task_id`` is provided, it is used as the task's ID instead of
     generating a new UUID. Raises OperationError if the ID collides with
     an existing node or task.
+
+    If ``author`` is None, it defaults to the current user (via
+    ``config.get_user()``).
     """
     if node_id not in flan_file.nodes:
         raise OperationError(f"Node {node_id} not found")
@@ -418,6 +422,11 @@ def add_task(
         id_ = task_id
     else:
         id_ = _new_id()
+
+    if author is None:
+        from flan.config import get_user
+
+        author = get_user()
 
     # Capture anchor day from begin_date for months/years recurrence
     anchor_day = None
@@ -438,6 +447,7 @@ def add_task(
         target_date=target_date,
         depends_on=depends_on or [],
         assignee=assignee,
+        author=author,
         session_id=session_id,
         recurrence_interval=recurrence_interval,
         recurrence_unit=recurrence_unit,
@@ -738,6 +748,7 @@ def spawn_recurrence(flan_file: FlanFile, task_id: str) -> Task | None:
         depends_on=[],  # Successor starts with no dependencies
         status=TaskStatus.NEW,
         assignee=task.assignee,
+        author=task.author,  # Inherit author from the original task
         recurrence_interval=task.recurrence_interval,
         recurrence_unit=task.recurrence_unit,
         recurrence_anchor_day=anchor_day,

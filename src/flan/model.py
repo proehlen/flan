@@ -101,6 +101,7 @@ class Task:
     commit: str | None = None  # reference commit hash, set when implemented
     status_changed_at: datetime | None = None  # UTC timestamp of last status change
     assignee: str | None = None  # free-text assignee (agent id); None = unassigned
+    author: str | None = None  # who created the task; None = pre-authorship (v0)
     session_id: str | None = None  # AI session ID for resuming work on this task
     recurrence_interval: int | None = None  # e.g. 1, 2, 3; None = not recurring
     recurrence_unit: RecurrenceUnit | None = None  # weeks/months/years
@@ -139,6 +140,7 @@ class FlanFile:
     """An in-memory representation of a flan file."""
 
     path: Path  # absolute path to the flan.toml
+    format_version: int = 0  # 0 = pre-authorship; 1 = tasks carry author
     nodes: dict[str, Node] = field(default_factory=dict)
     tasks: dict[str, Task] = field(default_factory=dict)
     agents: dict[str, Agent] = field(default_factory=dict)
@@ -385,6 +387,8 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         d["status_changed_at"] = task.status_changed_at.isoformat()
     if task.assignee is not None:
         d["assignee"] = task.assignee
+    if task.author is not None:
+        d["author"] = task.author
     if task.session_id is not None:
         d["session_id"] = task.session_id
     if task.recurrence_interval is not None:
@@ -450,6 +454,7 @@ def _parse_task(d: dict[str, Any]) -> Task:
         commit=d.get("commit"),
         status_changed_at=status_changed_at,
         assignee=d.get("assignee"),
+        author=d.get("author"),
         session_id=d.get("session_id"),
         recurrence_interval=d.get("recurrence_interval"),
         recurrence_unit=(
@@ -481,6 +486,11 @@ def _toml_escape(value: str) -> str:
 def save(flan_file: FlanFile) -> None:
     """Save a FlanFile to its path as TOML."""
     lines: list[str] = []
+
+    # Format version — written only when >= 1 (v0 files had no version key).
+    if flan_file.format_version >= 1:
+        lines.append(f"format_version = {flan_file.format_version}")
+        lines.append("")
 
     for agent in flan_file.agents.values():
         lines.append("[[agent]]")
@@ -523,12 +533,21 @@ def load(path: Path) -> FlanFile:
 
     Raises ValidationError if the file violates invariants.
     Sets node.state for conflict/missing detection.
+
+    Performs format migration: files at version 0 (no ``format_version`
+    key) are upgraded to version 1 by backfilling ``author`` on every
+    task with the current user. The caller is responsible for saving
+    the file after load if migration occurred.
     """
     path = path.resolve()
     with open(path, "rb") as f:
         data = tomllib.load(f)
 
-    flan_file = FlanFile(path=path)
+    format_version = data.get("format_version", 0)
+    if not isinstance(format_version, int):
+        format_version = 0
+
+    flan_file = FlanFile(path=path, format_version=format_version)
 
     for agent_data in data.get("agent", []):
         agent = _parse_agent(agent_data)
@@ -550,6 +569,16 @@ def load(path: Path) -> FlanFile:
     # Detect conflicts
     detect_conflicts(flan_file)
 
+    # Migrate v0 → v1: backfill author on all tasks with the current user.
+    if flan_file.format_version < 1:
+        from flan.config import get_user
+
+        current_user = get_user()
+        for task in flan_file.tasks.values():
+            if task.author is None:
+                task.author = current_user
+        flan_file.format_version = 1
+
     return flan_file
 
 
@@ -557,4 +586,4 @@ def new_file(path: Path, root_label: str) -> FlanFile:
     """Create a new, empty FlanFile with just a root node."""
     root_id = str(uuid.uuid4())
     root = Node(id=root_id, kind=NodeKind.ROOT, label=root_label)
-    return FlanFile(path=path, nodes={root_id: root}, tasks={})
+    return FlanFile(path=path, format_version=1, nodes={root_id: root}, tasks={})

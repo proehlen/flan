@@ -38,6 +38,14 @@ first usable release.
 - Optional **assignee** (free-text string), naming who the task is assigned
   to. Rendered in the tree as a `[assignee]` prefix before the label.
   Never validated against the agent master list — any string is valid.
+  The logged-in user is always implicitly assignable — they don't need to
+  be in the agent master list. They appear in the assignee cycle (`[`/`]`)
+  and the task form dropdown automatically.
+- Optional **author** (free-text string), recording who created the task.
+  Set automatically to the logged-in user on task creation (TUI or import).
+  Visible in the task detail panel but not editable. Recurrence successors
+  inherit the original task's author. Tasks predating this field (format
+  v0) are backfilled with the logged-in user on load.
 - Optional **session_id** (free-text string), recording an AI CLI session
   ID against the task. When both a `session_id` is recorded and the AI
   standard action has a `resume_command` configured, pressing `v` on the
@@ -64,6 +72,12 @@ name = "Vibe"     # human-readable display name
 - The master list is a convenience for quick assignment — it does not
   restrict what can be entered as an assignee. Tasks may carry any
   free-text assignee value, including values not in the master list.
+- **The logged-in user is always implicitly assignable.** They don't need
+  to be in the master list. The user identity comes from `getpass.getuser()`
+  (the Linux user), overridable via the `user` key in the user-level config
+  (`~/.config/flan/config.json`). The current user appears in the assignee
+  cycle (`[`/`]`) and the task form dropdown automatically, deduplicated
+  against the master list.
 - The list is per-file. Reference subtrees have their own agent list in
   their child file; assigning a task in a reference subtree picks from
   that child file's list.
@@ -72,8 +86,9 @@ name = "Vibe"     # human-readable display name
   that are new).
 - In the TUI: `A` opens the agent management modal (add / rename /
   delete). `[` and `]` cycle the selected task's assignee backward /
-  forward through unassigned + the file's agent IDs. The task edit form
-  offers an "Assigned to" dropdown populated from the master list.
+  forward through unassigned + the current user + the file's agent IDs.
+  The task edit form offers an "Assigned to" dropdown populated from the
+  master list plus the current user.
 - Deleting an agent from the master list does not clear it from tasks
   that reference it — those tasks keep their free-text assignee value.
 
@@ -134,11 +149,20 @@ tasks in any manner they like.
 
 - **TOML**, file named `flan.toml` (working choice; final extension can be
   revisited).
+- **Format versioning:** an optional top-level `format_version` integer.
+  Version 0 (unspecified — no key present) predates task authorship.
+  Version 1 adds the `author` field on tasks. On load, v0 files are
+  migrated to v1 by backfilling `author` with the logged-in user on every
+  task; the migration is a one-time conversion persisted on next save.
+  Future format changes increment the version and add their own migration
+  steps.
 - **Flat, ID-based encoding — not nested tables.** Moving a subtree between
   files must be a pure data operation, and dependencies reference IDs, not
   positions. Illustrative sketch:
 
 ```toml
+format_version = 1  # optional; 0 (absent) = pre-authorship, 1 = tasks have author
+
 [[agent]]
 id = "vibe"
 name = "Vibe"
@@ -174,6 +198,7 @@ status = "implemented"     # omitted when "new"
 commit = "a1b2c3d4e5f6"    # optional; recorded when implemented work produced a commit
 status_changed_at = "2025-06-01T12:00:00+00:00"  # UTC timestamp of last status change
 assignee = "vibe"          # omitted when unassigned; free text
+author = "peter"           # omitted when absent; who created the task
 session_id = "abc123"      # omitted when absent; AI session ID for resuming
 recurrence_interval = 1    # optional; requires begin_date
 recurrence_unit = "weeks"  # "weeks" | "months" | "years"
@@ -199,7 +224,7 @@ created:
   anchored to the original begin date, not the completion date — completing
   late doesn't push the schedule out.
 - **Target date** (if set) shifts by the same interval, using its own day.
-- The successor inherits: label, description, node, assignee, recurrence rule.
+- The successor inherits: label, description, node, assignee, author, recurrence rule.
 - The successor starts with status `new` and **no dependencies**.
 - `recurrence_spawned_id` on the original records the successor's ID.
 

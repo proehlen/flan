@@ -142,6 +142,7 @@ from flan.config import (
     expand_command,
     get_actions,
     get_commands,
+    get_user,
     set_actions,
     set_commands,
 )
@@ -278,6 +279,7 @@ def _task_state(task: Task) -> tuple:
         task.status_changed_at,
         tuple(task.depends_on),
         task.assignee,
+        task.author,
         task.session_id,
     )
 
@@ -886,6 +888,8 @@ class FlanApp(App):
                 text.append(f"\nAssignee: {agent.name} ({task.assignee})")
             else:
                 text.append(f"\nAssignee: {task.assignee}")
+        if task.author is not None:
+            text.append(f"\nAuthor: {task.author}")
         if task.session_id is not None:
             text.append(f"\nSession ID: {task.session_id}")
         if task.status_changed_at is not None:
@@ -1599,6 +1603,7 @@ class FlanApp(App):
             TaskFormModal(
                 f"Add task to '{folder.label}'",
                 agents=list(flan_file.agents.values()),
+                current_user=get_user(),
             ),
             lambda result: self._on_task_form(result, flan_file, node_id),
         )
@@ -1633,6 +1638,7 @@ class FlanApp(App):
             TaskFormModal(
                 f"Add task to '{folder.label}' (depends on '{task.label}')",
                 agents=list(flan_file.agents.values()),
+                current_user=get_user(),
             ),
             lambda result: self._on_task_form(
                 result, flan_file, node_id, depends_on=[task.id]
@@ -1893,6 +1899,7 @@ class FlanApp(App):
                     recurrence_unit=task.recurrence_unit,
                     agents=list(view.flan_file.agents.values()),
                     commit=task.commit or "",
+                    current_user=get_user(),
                 ),
                 lambda result: self._on_task_form(
                     result, view.flan_file, task.node, task_id=task.id
@@ -2416,16 +2423,28 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def _assignee_cycle_list(self, flan_file: FlanFile) -> list[str | None]:
-        """Build the cycle list: None (unassigned) + sorted agent IDs."""
-        return [None] + sorted(flan_file.agents.keys())
+        """Build the cycle list: None (unassigned) + current user + sorted agent IDs.
+
+        The logged-in user is always implicitly assignable — they don't
+        need to be in the agent master list.
+        """
+        current_user = get_user()
+        agent_ids = sorted(flan_file.agents.keys())
+        # Include current user in the cycle, deduplicated against agent IDs.
+        cycle: list[str | None] = [None]
+        if current_user not in agent_ids:
+            cycle.append(current_user)
+        cycle.extend(agent_ids)
+        return cycle
 
     def _cycle_assignee(self, direction: int) -> None:
         """Cycle the selected task's assignee forward (1) or backward (-1).
 
-        The cycle is: unassigned → agent1 → agent2 → ... → unassigned.
-        Only cycles through the file's agent master list; free-text
-        assignees not in the list are treated as unassigned for cycling
-        purposes (the next cycle step replaces them).
+        The cycle is: unassigned → current user → agent1 → agent2 → ... → unassigned.
+        The logged-in user is always implicitly assignable. Free-text
+        assignees not in the master list (and not the current user) are
+        treated as unassigned for cycling purposes (the next cycle step
+        replaces them).
         """
         if not self._editing_allowed():
             return
@@ -2438,9 +2457,14 @@ class FlanApp(App):
         cycle = self._assignee_cycle_list(flan_file)
 
         current = task.assignee
-        # If the current assignee is free text (not in the master list),
-        # treat it as unassigned for cycling purposes.
-        if current is not None and current not in flan_file.agents:
+        # If the current assignee is free text (not in the master list and
+        # not the current user), treat it as unassigned for cycling purposes.
+        current_user = get_user()
+        if (
+            current is not None
+            and current not in flan_file.agents
+            and current != current_user
+        ):
             current = None
 
         try:

@@ -18,6 +18,9 @@ Known keys:
   optional ``generate_session_id`` flag to have flan generate and record
   a session ID before starting a new one.
 - ``commands`` (list) — additional user-defined keybindings; see ``Command``.
+- ``user`` (str) — override for the logged-in user name. Defaults to the
+  Linux user (``getpass.getuser()``). Used for task authorship and as an
+  implicit assignee.
 
 Command templates support ``{id}``, ``{short_id}``, ``{path}``, ``{label}``
 and ``{session_id}`` placeholders (shell-quoted, single-pass expansion).
@@ -25,6 +28,7 @@ and ``{session_id}`` placeholders (shell-quoted, single-pass expansion).
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
@@ -71,6 +75,22 @@ def save_config(cfg: dict) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, indent=2)
         fh.write("\n")
+
+
+def get_user() -> str:
+    """Return the logged-in user name.
+
+    Reads the ``user`` key from the user-level config; falls back to
+    ``getpass.getuser()`` (the Linux user) when unset or invalid. Works
+    out of the box with no configuration.
+    """
+    raw = load_config().get("user")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    try:
+        return getpass.getuser()
+    except Exception:
+        return os.environ.get("USER", "unknown")
 
 
 @dataclass(frozen=True)
