@@ -15,6 +15,7 @@ conflict list shown.
 Key bindings (press ? in the TUI for a full help dialog):
 - q: quit              ?: help
 - a: add task          f: add virtual folder   F: add real folder
+- A: add a task dependent on the selected task
 - I: import tasks from a JSON file into the selected folder
 - e: edit/rename       d: delete               D: edit dependencies
 - s: split (inline → reference)                m: merge back (reference → inline)
@@ -44,7 +45,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - G: go to task by ID (full UUID or short prefix)
 - i: create a first flan file (only offered when no file is found)
 - [: cycle assignee backward   ]: cycle assignee forward
-- A: manage agents (add, rename, delete)
+- Ctrl+Shift+A: manage agents (add, rename, delete)
 
 Cut/paste moves tasks and folders within or across files. Cross-file moves
 go through boundary validation (dependency edges) and path recomputation
@@ -496,6 +497,7 @@ class FlanApp(App):
         Binding("q", "quit", "Quit"),
         Binding("question_mark", "help", "Help"),
         Binding("a", "add_task", "Add task", show=False),
+        Binding("A", "add_dependent_task", "Add dependent task", show=False),
         Binding("f", "add_virtual", "Add folder", show=False),
         Binding("F", "add_real", "Add real folder", show=False),
         Binding("e", "edit", "Edit", show=False),
@@ -519,7 +521,7 @@ class FlanApp(App):
         Binding("S", "settings", "Settings", show=False),
         Binding("left_square_bracket", "assignee_prev", "Assignee prev", show=False),
         Binding("right_square_bracket", "assignee_next", "Assignee next", show=False),
-        Binding("A", "manage_agents", "Agents", show=False),
+        Binding("ctrl+shift+a", "manage_agents", "Agents", show=False),
         Binding("K", "move_task_up", "Move task/folder up", show=False),
         Binding("J", "move_task_down", "Move task/folder down", show=False),
         Binding("slash", "search", "Search", show=False),
@@ -1593,18 +1595,59 @@ class FlanApp(App):
             lambda result: self._on_task_form(result, flan_file, node_id),
         )
 
+    def action_add_dependent_task(self) -> None:
+        """Add a task that depends on the selected task (key: A).
+
+        Opens the same form as ``a``, targeting the selected task's parent
+        folder, but records the selected task as a dependency of the new
+        task — equivalent to pressing ``a``, saving, then setting the
+        dependency via ``D``. The dependency is intra-file by construction:
+        the new task is created where the selected task lives (write-through
+        under reference subtrees).
+        """
+        if not self._editing_allowed():
+            return
+        view = self._selected()
+        if view is None or not view.is_task or view.task is None:
+            self.notify(
+                "Select a task to add a dependent task", severity="warning"
+            )
+            return
+        task = view.task
+        folder = view.parent
+        if folder is None:
+            return
+        target = self._content_target(folder)
+        if target is None:
+            return
+        flan_file, node_id = target
+        self.push_screen(
+            TaskFormModal(
+                f"Add task to '{folder.label}' (depends on '{task.label}')",
+                agents=list(flan_file.agents.values()),
+            ),
+            lambda result: self._on_task_form(
+                result, flan_file, node_id, depends_on=[task.id]
+            ),
+        )
+
     def _on_task_form(
         self,
         result: TaskFormResult | None,
         flan_file: FlanFile,
         node_id: str,
         task_id: str | None = None,
+        depends_on: list[str] | None = None,
     ) -> None:
         if result is None:
             return
         # Freshness check: verify the target entity hasn't changed externally.
-        # For edits, check the task; for adds, check the parent node.
-        check_ids = [task_id] if task_id is not None else [node_id]
+        # For edits, check the task; for adds, check the parent node (plus
+        # the dependency target when adding a dependent task).
+        if task_id is not None:
+            check_ids = [task_id]
+        else:
+            check_ids = [node_id] + (depends_on or [])
         fresh = self._check_freshness(flan_file, check_ids)
         if fresh is None:
             return
@@ -1617,6 +1660,7 @@ class FlanApp(App):
                     description=result.description,
                     begin_date=result.begin_date,
                     target_date=result.target_date,
+                    depends_on=depends_on,
                     assignee=result.assignee,
                     session_id=result.session_id,
                     recurrence_interval=result.recurrence_interval,
@@ -2426,7 +2470,7 @@ class FlanApp(App):
     # ------------------------------------------------------------------
 
     def action_manage_agents(self) -> None:
-        """Open the agent management modal (key: A).
+        """Open the agent management modal (key: ctrl+shift+a).
 
         The modal edits an in-memory copy of the current file's agent
         list. On close, the result is diffed against the original and

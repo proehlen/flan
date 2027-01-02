@@ -1304,6 +1304,113 @@ async def test_dependency_picker_escape_cancels(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Add dependent task (Shift+A)
+# ---------------------------------------------------------------------------
+
+
+async def test_add_dependent_task_via_ui(tmp_path: Path) -> None:
+    """Shift+A on a task saves the new task with that task as a dependency."""
+    root = _root("my-project")
+    parent = _task("Parent task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [parent])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Parent task")
+        await pilot.press("A")
+        await _settle(pilot)
+        await _fill_task_form(
+            pilot,
+            app,
+            label="Child task",
+            description="Blocked by parent",
+        )
+
+        tree = app.query_one("#tree", Tree)
+        # The tree label carries the ⛓ dependency badge.
+        assert any(
+            label.startswith("Child task") for label in _tree_labels(tree)
+        )
+
+        saved = load(tmp_path / "flan.toml")
+        child = next(t for t in saved.tasks.values() if t.label == "Child task")
+        assert child.node == root.id
+        assert child.depends_on == [parent.id]
+        # The dependency target is unchanged.
+        assert saved.tasks[parent.id].depends_on == []
+
+
+async def test_add_dependent_task_requires_task_selected(tmp_path: Path) -> None:
+    """Shift+A on a folder warns instead of opening the form."""
+    root = _root("my-project")
+    _write_flan(tmp_path / "flan.toml", [root])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        # Cursor starts on the root folder, not a task.
+        await pilot.press("A")
+        await _settle(pilot)
+
+        assert not isinstance(app.screen, TaskFormModal)
+        assert load(tmp_path / "flan.toml").tasks == {}
+
+
+async def test_add_dependent_task_escape_cancels(tmp_path: Path) -> None:
+    """Escaping the form creates nothing and changes no dependencies."""
+    root = _root("my-project")
+    parent = _task("Parent task", root.id)
+    _write_flan(tmp_path / "flan.toml", [root], [parent])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Parent task")
+        await pilot.press("A")
+        await _settle(pilot)
+        assert isinstance(app.screen, TaskFormModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        saved = load(tmp_path / "flan.toml")
+        assert len(saved.tasks) == 1
+        assert saved.tasks[parent.id].depends_on == []
+
+
+async def test_add_dependent_task_in_reference_subtree_write_through(
+    tmp_path: Path,
+) -> None:
+    """Shift+A on a child-file task writes the dependent task to the child."""
+    root = _root("parent")
+    ref = _reference("ref", root.id, "child")
+    _write_flan(tmp_path / "flan.toml", [root, ref])
+    parent_contents = (tmp_path / "flan.toml").read_text()
+
+    child_root = _root("child")
+    child_task = _task("Child task", child_root.id)
+    _write_flan(tmp_path / "child" / "flan.toml", [child_root], [child_task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await _select(pilot, app, lambda v: v.is_task and v.label == "Child task")
+        await pilot.press("A")
+        await _settle(pilot)
+        await _fill_task_form(pilot, app, label="Grandchild task")
+
+        # The new task lands in the child file, depending on the child task;
+        # the parent file is untouched (intra-file dependency invariant).
+        child_saved = load(tmp_path / "child" / "flan.toml")
+        grandchild = next(
+            t for t in child_saved.tasks.values() if t.label == "Grandchild task"
+        )
+        assert grandchild.node == child_root.id
+        assert grandchild.depends_on == [child_task.id]
+        assert (tmp_path / "flan.toml").read_text() == parent_contents
+
+
+# ---------------------------------------------------------------------------
 # Write-through to child files
 # ---------------------------------------------------------------------------
 

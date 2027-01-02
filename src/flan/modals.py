@@ -1428,6 +1428,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         "Tasks",
         [
             ("a", "Add a new task to the selected folder"),
+            ("A", "Add a new task dependent on the selected task"),
             ("I", "Import tasks from a JSON file into the selected folder"),
             ("e", "Edit the selected task or folder"),
             ("d", "Delete the selected task or folder"),
@@ -1435,7 +1436,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ("D", "Edit task dependencies (same file only)"),
             ("[ / ]", "Cycle task assignee backward / forward"),
             ("K / J", "Move a new task or folder up / down within its group (shift+k / shift+j)"),
-            ("A", "Manage agents (add, rename, delete)"),
+            ("Ctrl+Shift+A", "Manage agents (add, rename, delete)"),
         ],
     ),
     (

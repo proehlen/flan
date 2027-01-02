@@ -344,6 +344,12 @@ Default suggestion: `./<slugified-label>`, created if missing.
   loaded from their child files; edits write through to the child file.
 - **File boundaries are visible:** reference subtrees carry a marker, and the
   dependency picker only ever offers tasks from the same file.
+- **Dependent-task shortcut:** `shift+a` on a selected task opens the standard
+  task form targeting the task's parent folder, but saves the new task with a
+  dependency on the selected task — equivalent to `a`, Save, then `D`. The
+  dependency stays intra-file by construction (the new task is created where
+  the selected task lives, writing through reference subtrees). Agent
+  management, previously on `shift+a`, moved to `ctrl+shift+a`.
 - **Folder type icons:** each folder kind renders with a distinct icon so
   types are distinguishable at a glance:
   | Icon | Node kind | Meaning |

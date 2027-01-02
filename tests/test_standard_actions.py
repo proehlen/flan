@@ -343,7 +343,7 @@ async def test_standard_keys_type_into_settings_inputs(
         mock_popen.assert_not_called()
 
 
-async def test_manage_agents_moves_to_uppercase_a(
+async def test_manage_agents_moves_to_ctrl_shift_a(
     tmp_path: Path, isolated_flan_config: Path
 ) -> None:
     _write_config(
@@ -356,7 +356,7 @@ async def test_manage_agents_moves_to_uppercase_a(
 
     async with app.run_test() as pilot:
         await pilot.pause(0.1)
-        await pilot.press("A")
+        await pilot.press("ctrl+shift+a")
         await pilot.pause()
         assert isinstance(app.screen, AgentManagementModal)
 
@@ -509,9 +509,11 @@ async def test_help_lists_standard_actions_and_new_agents_key(
     assert has_pair("g", "Git command"), pairs
     assert has_pair("v", "AI CLI command"), pairs
     assert has_pair("E", "File explorer command"), pairs
-    assert has_pair("A", "Manage agents"), pairs
+    assert has_pair("Ctrl+Shift+A", "Manage agents"), pairs
+    assert has_pair("A", "dependent on the selected task"), pairs
     assert has_pair("I", "Import tasks"), pairs
     assert not has_pair("g", "Manage agents"), pairs
+    assert not has_pair("A", "Manage agents"), pairs
 
 
 async def test_resume_row_checkboxes_mirror_ai_action_settings(
