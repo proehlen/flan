@@ -1484,6 +1484,7 @@ HELP_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("H", "Cycle completed task visibility: last 5 → hidden → all"),
             ("z", "Cycle focus: open tasks → folders without tasks → off"),
+            ("n", "Toggle dependency graph panel (hidden at ≤80 columns)"),
             ("y", "Copy the selected item's full ID to the clipboard"),
             ("R", "Refresh folder status lines"),
             ("Click 📁/📄", "Open a terminal in that folder's directory"),

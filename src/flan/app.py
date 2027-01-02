@@ -39,6 +39,7 @@ Key bindings (press ? in the TUI for a full help dialog):
 - x: cut (mark with ✂)  p: paste into selected folder  Escape: cancel cut
 - H: toggle completed task visibility (5 shown → hidden → all shown)
 - z: cycle focus modes (open tasks → folders without tasks → off)
+- n: toggle the dependency graph panel (auto-hidden at ≤80 columns)
 - /: search tasks across all loaded files (jump to result in tree)
 - G: go to task by ID (full UUID or short prefix)
 - i: create a first flan file (only offered when no file is found)
@@ -128,6 +129,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
 from textual.dom import NoScreen
+from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static, Tree
 from textual.widgets._tree import TreeNode
@@ -149,6 +151,7 @@ from flan.folderstatus import (
     run_status_command,
     set_status_command,
 )
+from flan.graph import GraphPane, build_graph_lines
 from flan.importer import ImportError, import_tasks, parse_import_file
 from flan.model import (
     Agent,
@@ -370,6 +373,14 @@ class FlanTree(Tree[ViewNode]):
         Binding("right", "expand_or_child", "Expand/Child", show=False),
     ]
 
+    class Scrolled(Message):
+        """Posted when the vertical scroll position changes by a whole row."""
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if round(old_value) != round(new_value):
+            self.post_message(self.Scrolled())
+
     async def _on_click(self, event: events.Click) -> None:
         """Handle mouse clicks: double-click toggles, icon click toggles.
 
@@ -444,6 +455,12 @@ class FlanApp(App):
     #tree {
         width: 3fr;
     }
+    #graph {
+        width: 2fr;
+        height: 100%;
+        border-left: solid $primary;
+        overflow: hidden;
+    }
     #detail {
         width: 2fr;
         height: 100%;
@@ -463,6 +480,12 @@ class FlanApp(App):
         border-left: none;
         border-top: solid $primary;
     }
+    #main.narrow #graph {
+        display: none;
+    }
+    #main.no-graph #graph {
+        display: none;
+    }
     """
 
     BINDINGS = [
@@ -478,6 +501,7 @@ class FlanApp(App):
         Binding("e", "edit", "Edit", show=False),
         Binding("d", "delete", "Delete", show=False),
         Binding("D", "dependencies", "Deps", show=False),
+        Binding("n", "toggle_graph", "Graph", show=False),
         Binding("s", "split", "Split", show=False),
         Binding("m", "merge_back", "Merge back", show=False),
         Binding("t", "attach", "Attach dir", show=False),
@@ -553,10 +577,14 @@ class FlanApp(App):
         # so the user can refine or pick a different result without retyping.
         self._last_search_query: str = ""
         self._last_search_highlighted_id: str | None = None
+        # Dependency graph panel visibility (key: n). The panel is also
+        # hidden by CSS at narrow widths regardless of this flag.
+        self._graph_visible: bool = True
 
     def compose(self) -> ComposeResult:
         with MainContainer(id="main"):
             yield FlanTree("Flan", id="tree")
+            yield GraphPane()
             yield DetailPane()
         yield Footer()
 
@@ -685,6 +713,8 @@ class FlanApp(App):
 
         for message in result.messages:
             self.notify(message, severity="warning", timeout=10)
+
+        self._rebuild_graph()
 
     def _show_no_file_state(self, error: DiscoveryError) -> None:
         """No flan file exists yet: explain and offer first-run creation."""
@@ -904,12 +934,15 @@ class FlanApp(App):
         if event.node.data is not None:
             self._show_detail(event.node.data)
         self._save_session_state()
+        self._rebuild_graph()
 
     def on_tree_node_expanded(self, event: Tree.NodeExpanded[ViewNode]) -> None:
         self._save_session_state()
+        self._rebuild_graph()
 
     def on_tree_node_collapsed(self, event: Tree.NodeCollapsed[ViewNode]) -> None:
         self._save_session_state()
+        self._rebuild_graph()
 
     def on_tree_node_selected(self, event: Tree.NodeSelected[ViewNode]) -> None:
         if event.node.data is None:
@@ -924,6 +957,85 @@ class FlanApp(App):
                 self._reload_preserving_state()
             return
         self._show_detail(view)
+
+    # ------------------------------------------------------------------
+    # Dependency graph panel
+    # ------------------------------------------------------------------
+
+    def _visible_views(self) -> list[ViewNode]:
+        """View nodes of the currently visible tree rows, top to bottom."""
+        tree = self.query_one("#tree", FlanTree)
+        views: list[ViewNode] = []
+        stack: list[TreeNode[ViewNode]] = [tree.root]
+        while stack:
+            node = stack.pop()
+            if node.data is not None:
+                views.append(node.data)
+            if node.is_expanded:
+                stack.extend(reversed(list(node.children)))
+        return views
+
+    def _rebuild_graph(self) -> None:
+        """Recompute graph lines from the current tree and push them to the pane."""
+        try:
+            graph = self.query_one("#graph", GraphPane)
+            tree = self.query_one("#tree", FlanTree)
+        except Exception:
+            return  # DOM unavailable (startup/shutdown); skip this cycle.
+        if self.view_root is None:
+            graph.set_content([], None)
+            return
+        rows = self._visible_views()
+        cursor_id = (
+            tree.cursor_node.data.id
+            if tree.cursor_node is not None and tree.cursor_node.data is not None
+            else None
+        )
+        cursor_row = next(
+            (i for i, view in enumerate(rows) if view.id == cursor_id), None
+        )
+        graph.set_content(build_graph_lines(rows), cursor_row)
+        graph.set_top(tree.scroll_offset.y)
+
+    def on_flan_tree_scrolled(self, event: FlanTree.Scrolled) -> None:
+        """Keep the graph window aligned with the tree's scroll position."""
+        try:
+            tree = self.query_one("#tree", FlanTree)
+            graph = self.query_one("#graph", GraphPane)
+        except Exception:
+            return  # DOM unavailable; skip this cycle.
+        graph.set_top(tree.scroll_offset.y)
+
+    def on_graph_pane_scroll_request(self, event: GraphPane.ScrollRequest) -> None:
+        """Forward mouse-wheel scrolling over the graph pane to the tree."""
+        try:
+            tree = self.query_one("#tree", FlanTree)
+        except Exception:
+            return  # DOM unavailable; skip this cycle.
+        if event.direction > 0:
+            tree.scroll_down(animate=False)
+        else:
+            tree.scroll_up(animate=False)
+
+    def action_toggle_graph(self) -> None:
+        """Show/hide the dependency graph panel (key: n).
+
+        CSS hides the panel at narrow widths regardless of this flag;
+        the flag decides whether it reappears once the terminal is wide
+        enough again.
+        """
+        if isinstance(self.screen, ModalScreen):
+            return
+        self._graph_visible = not self._graph_visible
+        main = self.query_one("#main", MainContainer)
+        main.set_class(not self._graph_visible, "no-graph")
+        if self._graph_visible:
+            if main.has_class("narrow"):
+                self.notify(
+                    "Graph panel needs a terminal wider than 80 columns",
+                    timeout=4,
+                )
+            self._rebuild_graph()
 
     # ------------------------------------------------------------------
     # Reload after mutations
@@ -986,6 +1098,7 @@ class FlanApp(App):
             ancestor = ancestor.parent
         self.call_after_refresh(tree.move_cursor, focus)
         self._show_detail(focus.data)
+        self._rebuild_graph()
 
     def _find_replacement_focus(
         self,
