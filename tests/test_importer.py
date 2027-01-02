@@ -1,6 +1,7 @@
 """Tests for the JSON task import feature."""
 
 import json
+import uuid
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,40 @@ def test_parse_description_not_a_string() -> None:
         parse_import_text('[{"label": "T", "description": 42}]')
 
 
+def test_parse_uuid_valid() -> None:
+    u = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([{"label": "T", "uuid": u}]))
+    assert specs[0].uuid == u
+
+
+def test_parse_uuid_normalized() -> None:
+    """UUIDs are normalized to canonical form."""
+    specs = parse_import_text(
+        '[{"label": "T", "uuid": "A1B2C3D4-E5F6-7890-ABCD-EF1234567890"}]'
+    )
+    assert specs[0].uuid == "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+
+
+def test_parse_uuid_absent() -> None:
+    specs = parse_import_text('[{"label": "T"}]')
+    assert specs[0].uuid is None
+
+
+def test_parse_uuid_null() -> None:
+    specs = parse_import_text('[{"label": "T", "uuid": null}]')
+    assert specs[0].uuid is None
+
+
+def test_parse_uuid_invalid_format() -> None:
+    with pytest.raises(ImportError, match="invalid UUID"):
+        parse_import_text('[{"label": "T", "uuid": "not-a-uuid"}]')
+
+
+def test_parse_uuid_not_a_string() -> None:
+    with pytest.raises(ImportError, match="'uuid' must be a string"):
+        parse_import_text('[{"label": "T", "uuid": 42}]')
+
+
 # ---------------------------------------------------------------------------
 # parse_import_file
 # ---------------------------------------------------------------------------
@@ -297,6 +332,160 @@ def test_import_batch_dep_takes_precedence_over_existing(flan_file) -> None:
 
 
 # ---------------------------------------------------------------------------
+# import_tasks: explicit UUIDs
+# ---------------------------------------------------------------------------
+
+
+def test_import_with_explicit_uuid(flan_file) -> None:
+    """Tasks with an explicit uuid field use that UUID."""
+    u = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([{"label": "T", "uuid": u}]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.tasks[0].id == u
+    assert result.warnings == []
+
+
+def test_import_without_uuid_generates_one(flan_file) -> None:
+    """Tasks without a uuid field get a generated UUID."""
+    specs = parse_import_text('[{"label": "T"}]')
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.tasks[0].id is not None
+    # Validate it's a well-formed UUID
+    uuid.UUID(result.tasks[0].id)
+
+
+def test_import_duplicate_uuid_raises(flan_file) -> None:
+    """Importing two tasks with the same explicit UUID raises an error."""
+    u = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([
+        {"label": "A", "uuid": u},
+        {"label": "B", "uuid": u},
+    ]))
+    with pytest.raises(Exception, match="collision|Duplicate"):
+        import_tasks(flan_file, flan_file.root.id, specs)
+
+
+def test_import_uuid_collides_with_existing_task(flan_file) -> None:
+    """Importing a task with a UUID that collides with an existing task raises."""
+    existing = add_task(flan_file, flan_file.root.id, "Existing")
+    specs = parse_import_text(json.dumps([
+        {"label": "New", "uuid": existing.id},
+    ]))
+    with pytest.raises(Exception, match="collision|Duplicate"):
+        import_tasks(flan_file, flan_file.root.id, specs)
+
+
+# ---------------------------------------------------------------------------
+# import_tasks: UUID-based dependency resolution
+# ---------------------------------------------------------------------------
+
+
+def test_import_dependency_by_uuid_within_batch(flan_file) -> None:
+    """Dependencies can reference other batch tasks by their explicit UUID."""
+    dep_uuid = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([
+        {"label": "Dependent", "depends_on": [dep_uuid]},
+        {"label": "Prerequisite", "uuid": dep_uuid},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.warnings == []
+    dependent = next(t for t in result.tasks if t.label == "Dependent")
+    prerequisite = next(t for t in result.tasks if t.label == "Prerequisite")
+    assert dependent.depends_on == [prerequisite.id]
+    assert prerequisite.id == dep_uuid
+
+
+def test_import_dependency_by_uuid_on_existing_task(flan_file) -> None:
+    """Dependencies can reference existing tasks by their UUID."""
+    existing = add_task(flan_file, flan_file.root.id, "Existing task")
+    specs = parse_import_text(json.dumps([
+        {"label": "New task", "depends_on": [existing.id]},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.warnings == []
+    assert result.tasks[0].depends_on == [existing.id]
+
+
+def test_import_dependency_by_uuid_unknown_warns(flan_file) -> None:
+    """Unknown UUIDs in depends_on are skipped with a warning."""
+    unknown_uuid = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([
+        {"label": "T", "depends_on": [unknown_uuid]},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.tasks[0].depends_on == []
+    assert len(result.warnings) == 1
+    assert "not found" in result.warnings[0]
+
+
+def test_import_dependency_by_uuid_self_reference_skipped(flan_file) -> None:
+    """A task cannot depend on itself by UUID."""
+    u = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([
+        {"label": "T", "uuid": u, "depends_on": [u]},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.tasks[0].depends_on == []
+    assert len(result.warnings) == 1
+    assert "itself" in result.warnings[0]
+
+
+def test_import_mixed_label_and_uuid_dependencies(flan_file) -> None:
+    """A task can have both label-based and UUID-based dependencies.
+
+    When the same task is referenced both by label and by UUID, the
+    dependency is deduplicated.
+    """
+    existing = add_task(flan_file, flan_file.root.id, "Existing")
+    batch_uuid = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([
+        {"label": "T", "depends_on": ["Existing", batch_uuid, "BatchTask"]},
+        {"label": "BatchTask", "uuid": batch_uuid},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.warnings == []
+    t = next(t for t in result.tasks if t.label == "T")
+    batch_task = next(t for t in result.tasks if t.label == "BatchTask")
+    # "BatchTask" is referenced by both UUID and label — deduplicated to one entry
+    assert len(t.depends_on) == 2
+    assert existing.id in t.depends_on
+    assert batch_task.id in t.depends_on
+
+
+def test_import_uuid_takes_precedence_over_label(flan_file) -> None:
+    """When a string is a valid UUID, it's treated as a task ID ref, not a label.
+
+    A task whose *label* happens to look like a UUID cannot be referenced
+    by that label — the UUID-like string is always interpreted as a task ID.
+    """
+    # Create an existing task whose label happens to look like a UUID
+    uuid_like_label = str(uuid.uuid4())
+    existing = add_task(flan_file, flan_file.root.id, uuid_like_label)
+    specs = parse_import_text(json.dumps([
+        {"label": "T", "depends_on": [uuid_like_label]},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    # The UUID-like string is treated as a task ID reference. Since no task
+    # has that ID (it's the label, not the ID, of the existing task), the
+    # dependency is skipped with a warning.
+    t = next(t for t in result.tasks if t.label == "T")
+    assert t.depends_on == []
+    assert len(result.warnings) == 1
+    assert "not found" in result.warnings[0]
+
+
+def test_import_uuid_references_task_id_not_label(flan_file) -> None:
+    """UUID references match task IDs, so they can reference any existing task."""
+    existing = add_task(flan_file, flan_file.root.id, "Some task")
+    specs = parse_import_text(json.dumps([
+        {"label": "T", "depends_on": [existing.id]},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    assert result.warnings == []
+    assert result.tasks[0].depends_on == [existing.id]
+
+
+# ---------------------------------------------------------------------------
 # Round-trip: import then save/load
 # ---------------------------------------------------------------------------
 
@@ -317,3 +506,23 @@ def test_import_round_trips_through_save_load(flan_file, tmp_path: Path) -> None
     assert a.depends_on == [b.id]
     assert b.begin_date is not None and b.begin_date.isoformat() == "2025-06-01"
     assert b.assignee == "vibe"
+
+
+def test_import_round_trips_with_explicit_uuids(flan_file, tmp_path: Path) -> None:
+    """Explicit UUIDs and UUID-based dependencies survive save/load."""
+    uuid_a = str(uuid.uuid4())
+    uuid_b = str(uuid.uuid4())
+    specs = parse_import_text(json.dumps([
+        {"label": "A", "uuid": uuid_a, "depends_on": [uuid_b]},
+        {"label": "B", "uuid": uuid_b},
+    ]))
+    result = import_tasks(flan_file, flan_file.root.id, specs)
+    save(flan_file)
+
+    loaded = load(tmp_path / "flan.toml")
+    assert len(loaded.tasks) == 2
+    a = loaded.tasks[uuid_a]
+    b = loaded.tasks[uuid_b]
+    assert a.label == "A"
+    assert b.label == "B"
+    assert a.depends_on == [uuid_b]
