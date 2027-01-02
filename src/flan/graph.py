@@ -4,12 +4,13 @@ Renders the incomplete tasks visible in the tree as blocks positioned by
 dependency depth — tasks with no outstanding dependencies sit in column
 0, their dependents one column to the right, and so on — with
 box-drawing connectors running from each task to the tasks that depend
-on it. Completed tasks render as blank rows, and a dependency on a
-completed task is satisfied: it neither pushes the dependent to a
-deeper column nor draws a connector or stub, so fully-unblocked tasks
-sit in the first column as ready to go. Graph line *y* always
-corresponds to tree row *y*, so the panel stays aligned with the tree as
-it scrolls, expands, and collapses.
+on it. Completed tasks render as blank rows. A dependency on a
+completed task is satisfied only when that task's own chain is fully
+complete; otherwise blocking passes through it to the nearest
+incomplete ancestor, so a task stays blocked until its whole
+transitive chain finishes. Graph line *y* always corresponds to tree
+row *y*, so the panel stays aligned with the tree as it scrolls,
+expands, and collapses.
 
 The layout logic (``compute_depths`` / ``build_graph_lines``) is pure and
 independent of Textual so it can be unit-tested directly. ``GraphPane``
@@ -63,21 +64,50 @@ _DIRECTION_CHARS = {
 }
 
 
-def compute_depths(tasks: Mapping[str, Task]) -> dict[str, int]:
-    """Dependency depth of every incomplete task.
+def effective_dependencies(tasks: Mapping[str, Task]) -> dict[str, frozenset[str]]:
+    """Incomplete tasks blocking each incomplete task, transitively.
 
-    Completed tasks are excluded from the result entirely: they don't
-    render in the graph, and a dependency on a completed task is
-    satisfied — it doesn't push the dependent to a deeper column. Depth
-    is therefore 0 for tasks with no incomplete dependencies, else
-    1 + max(depth of incomplete deps). Dependency IDs not present in
-    ``tasks`` are ignored. Cycles — which load validation forbids — are
-    broken defensively via the visiting set so a hand-edited file can
-    never hang the UI.
+    A completed task never blocks: the walk continues through it to its
+    own dependencies, so a task stays blocked until its whole
+    transitive dependency chain is complete. The result maps every
+    incomplete task to the set of incomplete tasks that block it — its
+    direct incomplete dependencies plus any reached through completed
+    intermediates. Unknown dependency IDs are ignored, and cycles
+    (which load validation forbids) are broken by the visited set so a
+    hand-edited file can never hang the UI.
+    """
+    effective: dict[str, frozenset[str]] = {}
+    for task_id, task in tasks.items():
+        if task.status == TaskStatus.COMPLETE:
+            continue
+        blockers: set[str] = set()
+        stack = list(task.depends_on)
+        visited: set[str] = set()
+        while stack:
+            dep_id = stack.pop()
+            if dep_id in visited:
+                continue
+            visited.add(dep_id)
+            dep = tasks.get(dep_id)
+            if dep is None:
+                continue
+            if dep.status == TaskStatus.COMPLETE:
+                stack.extend(dep.depends_on)
+            else:
+                blockers.add(dep_id)
+        effective[task_id] = frozenset(blockers)
+    return effective
+
+
+def _depths_from(effective: Mapping[str, frozenset[str]]) -> dict[str, int]:
+    """Depth per task from effective blockers: 0 if none, else 1 + max.
+
+    Iterative post-order DFS; the visiting set breaks cycles
+    defensively (see ``effective_dependencies``).
     """
     depths: dict[str, int] = {}
-    for task_id, task in tasks.items():
-        if task.status == TaskStatus.COMPLETE or task_id in depths:
+    for task_id in effective:
+        if task_id in depths:
             continue
         stack: list[tuple[str, bool]] = [(task_id, False)]
         visiting: set[str] = set()
@@ -85,24 +115,31 @@ def compute_depths(tasks: Mapping[str, Task]) -> dict[str, int]:
             current_id, expanded = stack.pop()
             if expanded:
                 visiting.discard(current_id)
-                current = tasks[current_id]
-                dep_depths = [depths[d] for d in current.depends_on if d in depths]
+                dep_depths = [depths[d] for d in effective[current_id] if d in depths]
                 depths[current_id] = 1 + max(dep_depths) if dep_depths else 0
                 continue
             if current_id in depths or current_id in visiting:
                 continue
             visiting.add(current_id)
             stack.append((current_id, True))
-            for dep_id in tasks[current_id].depends_on:
-                dep = tasks.get(dep_id)
-                if (
-                    dep is not None
-                    and dep.status != TaskStatus.COMPLETE
-                    and dep_id not in depths
-                    and dep_id not in visiting
-                ):
+            for dep_id in effective[current_id]:
+                if dep_id not in depths and dep_id not in visiting:
                     stack.append((dep_id, False))
     return depths
+
+
+def compute_depths(tasks: Mapping[str, Task]) -> dict[str, int]:
+    """Dependency depth of every incomplete task, transitively.
+
+    Completed tasks are excluded from the result entirely: they don't
+    render in the graph. A dependency on a completed task is satisfied
+    only when that task's own chain is fully complete — otherwise
+    blocking passes through it to the nearest incomplete ancestor, so
+    a task stays blocked until its whole transitive chain finishes.
+    Depth is 0 for tasks with no effective blockers, else 1 + max
+    (depth of blockers). See ``effective_dependencies`` for the walk.
+    """
+    return _depths_from(effective_dependencies(tasks))
 
 
 def _block_style(task: Task) -> str:
@@ -163,13 +200,13 @@ def build_graph_lines(rows: list[ViewNode]) -> list[Text]:
 
     Every visible incomplete task gets a block at its dependency-depth
     column; completed tasks, folder rows, and show-more rows stay blank
-    so line positions match the tree exactly. Depth counts only
-    incomplete dependencies: a task whose dependencies are all complete
-    renders in column 0 as ready to go. Connectors are drawn between
-    visible incomplete pairs; edges to incomplete tasks outside the
-    visible rows are marked with a stub next to the block, while edges
-    satisfied by completion draw nothing. When no tasks render at all,
-    the first line carries a dim hint instead.
+    so line positions match the tree exactly. Depth is transitive: a
+    task stays blocked until its whole dependency chain is complete,
+    with blocking passed through completed intermediates to the nearest
+    incomplete ancestor. Connectors run from each visible blocker to
+    the task it blocks; blockers outside the visible rows are marked
+    with a stub next to the block. When no tasks render at all, the
+    first line carries a dim hint instead.
     """
     line_cells: dict[int, dict[int, set[str]]] = defaultdict(dict)
     blocks: dict[int, dict[int, tuple[str, str]]] = defaultdict(dict)
@@ -178,6 +215,7 @@ def build_graph_lines(rows: list[ViewNode]) -> list[Text]:
     # Visible task rows, with per-file depth and reverse-dependency maps.
     row_of: dict[str, int] = {}
     depths_by_path: dict[Path, dict[str, int]] = {}
+    effective_by_path: dict[Path, dict[str, frozenset[str]]] = {}
     dependents_by_path: dict[Path, dict[str, list[str]]] = {}
     task_rows: list[tuple[int, ViewNode, int]] = []
     for index, view in enumerate(rows):
@@ -188,27 +226,25 @@ def build_graph_lines(rows: list[ViewNode]) -> list[Text]:
             continue  # completed tasks render as blank rows
         path = view.flan_file.path
         if path not in depths_by_path:
-            depths_by_path[path] = compute_depths(view.flan_file.tasks)
+            effective = effective_dependencies(view.flan_file.tasks)
+            effective_by_path[path] = effective
+            depths_by_path[path] = _depths_from(effective)
+            # Reverse map over effective blockers (incomplete tasks only).
             dependents: dict[str, list[str]] = defaultdict(list)
-            for other in view.flan_file.tasks.values():
-                if other.status == TaskStatus.COMPLETE:
-                    continue  # completed dependents neither render nor stub
-                for dep_id in other.depends_on:
-                    dependents[dep_id].append(other.id)
+            for other_id, blockers in effective.items():
+                for dep_id in blockers:
+                    dependents[dep_id].append(other_id)
             dependents_by_path[path] = dependents
         depth = depths_by_path[path].get(view.id, 0)
         task_rows.append((index, view, depth))
         blocks[index][depth * COLUMN_WIDTH] = (BLOCK, _block_style(view.task))
 
-    # Connectors between visible incomplete pairs.
+    # Connectors from each visible blocker to the task it blocks.
     for index, view, depth in task_rows:
         assert view.task is not None
         col = depth * COLUMN_WIDTH
-        file_tasks = view.flan_file.tasks
-        for dep_id in view.task.depends_on:
-            dep = file_tasks.get(dep_id)
-            if dep is not None and dep.status == TaskStatus.COMPLETE:
-                continue  # satisfied — renders as if no dependency
+        path = view.flan_file.path
+        for dep_id in effective_by_path[path].get(view.id, ()):
             dep_row = row_of.get(dep_id)
             if dep_row is None or dep_row == index:
                 continue
@@ -226,16 +262,10 @@ def build_graph_lines(rows: list[ViewNode]) -> list[Text]:
         assert view.task is not None
         col = depth * COLUMN_WIDTH
         path = view.flan_file.path
-        file_tasks = view.flan_file.tasks
         if any(
             dep_id not in row_of
-            and (
-                file_tasks.get(dep_id) is None
-                or file_tasks[dep_id].status != TaskStatus.COMPLETE
-            )
-            for dep_id in view.task.depends_on
+            for dep_id in effective_by_path[path].get(view.id, ())
         ):
-            # Completed dependencies are satisfied and mark nothing.
             _place_stub(stubs, occupied, index, col, range(col - 1, col - 4, -1))
         if any(
             dependent_id not in row_of

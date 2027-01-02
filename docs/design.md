@@ -380,12 +380,12 @@ Default suggestion: `./<slugified-label>`, created if missing.
   dependencies in column 0, their dependents one column to the right,
   and so on — with box-drawing connectors running from each task to the
   tasks that depend on it. Completed tasks render as blank rows, and a
-  dependency on a completed task is satisfied: it neither pushes the
-  dependent deeper nor draws a connector or stub, so fully-unblocked
-  tasks sit in the first column as ready to go. (Depth counts direct
-  incomplete dependencies only — a task whose direct dependency is
-  complete renders in column 0 even if that dependency transitively
-  depends on incomplete work.) Block color mirrors task status (new
+  dependency on a completed task is satisfied only when that task's own
+  chain is fully complete — otherwise blocking passes through it to the
+  nearest incomplete ancestor, so a task stays blocked until its whole
+  transitive chain finishes (connectors route from that ancestor
+  through the completed rows). Fully-unblocked tasks sit in the first
+  column as ready to go. Block color mirrors task status (new
   unstyled, implemented green, deferred yellow). Edges to incomplete
   tasks outside the visible rows (e.g. inside a collapsed folder) are
   marked with a dim `…` stub beside the block. The pane never scrolls

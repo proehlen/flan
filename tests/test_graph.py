@@ -15,6 +15,7 @@ from flan.graph import (
     GraphPane,
     build_graph_lines,
     compute_depths,
+    effective_dependencies,
 )
 from flan.model import FlanFile, Node, NodeKind, Task, TaskStatus, save
 from flan.view import ViewNode
@@ -245,14 +246,33 @@ def test_depths_ignore_completed_dependencies() -> None:
     assert depths == {b.id: 0}  # A excluded; B's dependency is satisfied
 
 
-def test_depths_chain_through_completed_task() -> None:
+def test_depths_stay_blocked_through_completed_task() -> None:
     a = _task("A")
     b = _task("B", [a.id], status=TaskStatus.COMPLETE)
     c = _task("C", [b.id])
     depths = compute_depths({t.id: t for t in (a, b, c)})
-    # B is complete and excluded; C's direct dep is satisfied, so C
-    # renders in the first column even though A is still incomplete.
-    assert depths == {a.id: 0, c.id: 0}
+    # B is complete and excluded, but blocking passes through it: C
+    # stays blocked behind the incomplete A.
+    assert depths == {a.id: 0, c.id: 1}
+
+
+def test_effective_dependencies_walk_through_completed() -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    c = _task("C", [b.id])
+    eff = effective_dependencies({t.id: t for t in (a, b, c)})
+    assert eff[a.id] == frozenset()
+    assert eff[c.id] == frozenset({a.id})
+    assert b.id not in eff  # completed tasks are excluded
+
+
+def test_effective_dependencies_cycle_through_completed_terminates() -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    a.depends_on.append(b.id)
+    c = _task("C", [a.id])
+    eff = effective_dependencies({t.id: t for t in (a, b, c)})
+    assert eff[c.id] == frozenset()
 
 
 def test_completed_tasks_do_not_render(tmp_path: Path) -> None:
@@ -321,6 +341,68 @@ def test_hint_when_all_visible_tasks_are_complete(tmp_path: Path) -> None:
     lines = build_graph_lines([_task_view(a, ff)])
 
     assert [line.plain for line in lines] == ["All tasks in view are complete"]
+
+
+
+def test_transitive_blocking_renders_connector_through_completed_row(
+    tmp_path: Path,
+) -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    c = _task("C", [b.id])
+    ff = _file([a, b, c], tmp_path / "flan.toml")
+    rows = [_task_view(t, ff) for t in (a, b, c)]
+
+    lines = _plain(build_graph_lines(rows))
+
+    # C stays blocked behind A; the connector passes through B's blank row.
+    assert lines == [
+        f"{BLOCK}──┐",
+        f"{' ' * COLUMN_WIDTH}│",
+        f"{' ' * COLUMN_WIDTH}{BLOCK}",
+    ]
+
+
+def test_transitive_and_direct_blockers_merge(tmp_path: Path) -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    c = _task("C")
+    t = _task("T", [b.id, c.id])
+    ff = _file([a, b, c, t], tmp_path / "flan.toml")
+    rows = [_task_view(x, ff) for x in (a, b, c, t)]
+
+    lines = _plain(build_graph_lines(rows))
+
+    # T is blocked by A (through completed B) and directly by C; both
+    # connectors converge on T's column.
+    assert lines == [
+        f"{BLOCK}──┐",
+        f"{' ' * COLUMN_WIDTH}│",
+        f"{BLOCK}──┤",
+        f"{' ' * COLUMN_WIDTH}{BLOCK}",
+    ]
+
+
+def test_stub_for_transitive_blocker_not_visible(tmp_path: Path) -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    c = _task("C", [b.id])
+    ff = _file([a, b, c], tmp_path / "flan.toml")
+    # Only C is visible; its transitive blocker A marks a stub.
+    lines = _plain(build_graph_lines([_task_view(c, ff)]))
+
+    assert lines == [f"{' ' * (COLUMN_WIDTH - 1)}{STUB}{BLOCK}"]
+
+
+def test_stub_for_transitive_dependent_not_visible(tmp_path: Path) -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    c = _task("C", [b.id])
+    ff = _file([a, b, c], tmp_path / "flan.toml")
+    # Only A is visible; C is transitively blocked by it and not visible.
+    lines = _plain(build_graph_lines([_task_view(a, ff)]))
+
+    assert lines == [f"{BLOCK}{STUB}"]
 
 
 # ---------------------------------------------------------------------------
@@ -517,3 +599,23 @@ async def test_graph_wheel_request_scrolls_tree(tmp_path: Path) -> None:
 
         assert tree.scroll_offset.y > 0
         assert graph._top == tree.scroll_offset.y
+
+
+async def test_graph_transitive_blocking_end_to_end(tmp_path: Path) -> None:
+    root = _root("parent")
+    a = _app_task("A", root.id)
+    b = _app_task("B", root.id, depends_on=[a.id], status=TaskStatus.COMPLETE)
+    c = _app_task("C", root.id, depends_on=[b.id])
+    _write_app_flan(tmp_path / "flan.toml", [root], [a, b, c])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        # Tree sorts completed tasks last: rows are root, A, C, B.
+        # C stays blocked behind A with a connector; B renders blank.
+        assert _graph_plains(app) == [
+            "",
+            f"{BLOCK}──┐",
+            f"{' ' * COLUMN_WIDTH}{BLOCK}",
+            "",
+        ]
