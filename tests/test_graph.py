@@ -1,6 +1,7 @@
 """Unit tests for the dependency graph layout logic (flan.graph)."""
 
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 
 from textual.widgets import Tree
@@ -223,15 +224,103 @@ def test_empty_rows_produce_no_lines() -> None:
 def test_block_style_reflects_task_status(tmp_path: Path) -> None:
     new = _task("New")
     implemented = _task("Implemented", status=TaskStatus.IMPLEMENTED)
+    deferred = _task("Deferred", begin_date=date.today() + timedelta(days=1))
     complete = _task("Complete", status=TaskStatus.COMPLETE)
-    ff = _file([new, implemented, complete], tmp_path / "flan.toml")
-    rows = [_task_view(t, ff) for t in (new, implemented, complete)]
+    ff = _file([new, implemented, deferred, complete], tmp_path / "flan.toml")
+    rows = [_task_view(t, ff) for t in (new, implemented, deferred, complete)]
 
     lines = build_graph_lines(rows)
 
     assert lines[0].spans == []  # new tasks: unstyled block
     assert lines[1].spans[0].style == "green"
-    assert lines[2].spans[0].style == "dim green"
+    assert lines[2].spans[0].style == "yellow"
+    assert lines[3].plain == ""  # completed tasks don't render
+
+
+
+def test_depths_ignore_completed_dependencies() -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    b = _task("B", [a.id])
+    depths = compute_depths({a.id: a, b.id: b})
+    assert depths == {b.id: 0}  # A excluded; B's dependency is satisfied
+
+
+def test_depths_chain_through_completed_task() -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    c = _task("C", [b.id])
+    depths = compute_depths({t.id: t for t in (a, b, c)})
+    # B is complete and excluded; C's direct dep is satisfied, so C
+    # renders in the first column even though A is still incomplete.
+    assert depths == {a.id: 0, c.id: 0}
+
+
+def test_completed_tasks_do_not_render(tmp_path: Path) -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    b = _task("B")
+    ff = _file([a, b], tmp_path / "flan.toml")
+    rows = [_task_view(t, ff) for t in (a, b)]
+
+    lines = _plain(build_graph_lines(rows))
+
+    assert lines == ["", f"{BLOCK}"]
+
+
+def test_completed_dependency_renders_as_satisfied(tmp_path: Path) -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    b = _task("B", [a.id])
+    c = _task("C", [b.id])
+    ff = _file([a, b, c], tmp_path / "flan.toml")
+    rows = [_task_view(t, ff) for t in (a, b, c)]
+
+    lines = _plain(build_graph_lines(rows))
+
+    # A renders blank; B sits in the first column (its dep is satisfied)
+    # and still connects to C, which depends on the incomplete B.
+    assert lines == ["", f"{BLOCK}──┐", f"{' ' * COLUMN_WIDTH}{BLOCK}"]
+
+
+def test_mixed_dependencies_only_count_incomplete(tmp_path: Path) -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    b = _task("B")
+    t = _task("T", [a.id, b.id])
+    ff = _file([a, b, t], tmp_path / "flan.toml")
+    rows = [_task_view(x, ff) for x in (a, b, t)]
+
+    lines = _plain(build_graph_lines(rows))
+
+    # A renders blank; T sits one column right of B — its only
+    # incomplete dependency — with a connector from B alone.
+    assert lines == ["", f"{BLOCK}──┐", f"{' ' * COLUMN_WIDTH}{BLOCK}"]
+
+
+def test_no_stub_for_completed_dependency(tmp_path: Path) -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    b = _task("B", [a.id])
+    ff = _file([a, b], tmp_path / "flan.toml")
+    # Only B is visible; its completed dependency marks nothing.
+    lines = _plain(build_graph_lines([_task_view(b, ff)]))
+
+    assert lines == [f"{BLOCK}"]
+
+
+def test_no_stub_for_completed_dependent(tmp_path: Path) -> None:
+    a = _task("A")
+    b = _task("B", [a.id], status=TaskStatus.COMPLETE)
+    ff = _file([a, b], tmp_path / "flan.toml")
+    # Only A is visible; its completed dependent marks nothing.
+    lines = _plain(build_graph_lines([_task_view(a, ff)]))
+
+    assert lines == [f"{BLOCK}"]
+
+
+def test_hint_when_all_visible_tasks_are_complete(tmp_path: Path) -> None:
+    a = _task("A", status=TaskStatus.COMPLETE)
+    ff = _file([a], tmp_path / "flan.toml")
+
+    lines = build_graph_lines([_task_view(a, ff)])
+
+    assert [line.plain for line in lines] == ["All tasks in view are complete"]
 
 
 # ---------------------------------------------------------------------------

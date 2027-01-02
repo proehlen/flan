@@ -375,14 +375,21 @@ Default suggestion: `./<slugified-label>`, created if missing.
 - **Dependency graph panel:** `n` toggles a panel between the tree and
   the detail pane that renders one line per visible tree row, so graph
   line *y* always matches tree row *y* through scrolling, expanding, and
-  collapsing. Every visible task appears as a block positioned by
-  dependency depth — tasks with no dependencies in column 0, their
-  dependents one column to the right, and so on — with box-drawing
-  connectors running from each task to the tasks that depend on it.
-  Block color mirrors task status (new unstyled, implemented green,
-  complete dim green, deferred yellow). Edges whose other endpoint is
-  not a visible row (collapsed folder, hidden completed task) are marked
-  with a dim `…` stub beside the block. The pane never scrolls itself:
+  collapsing. Every visible incomplete task appears as a block
+  positioned by dependency depth — tasks with no outstanding
+  dependencies in column 0, their dependents one column to the right,
+  and so on — with box-drawing connectors running from each task to the
+  tasks that depend on it. Completed tasks render as blank rows, and a
+  dependency on a completed task is satisfied: it neither pushes the
+  dependent deeper nor draws a connector or stub, so fully-unblocked
+  tasks sit in the first column as ready to go. (Depth counts direct
+  incomplete dependencies only — a task whose direct dependency is
+  complete renders in column 0 even if that dependency transitively
+  depends on incomplete work.) Block color mirrors task status (new
+  unstyled, implemented green, deferred yellow). Edges to incomplete
+  tasks outside the visible rows (e.g. inside a collapsed folder) are
+  marked with a dim `…` stub beside the block. The pane never scrolls
+  itself:
   the app pushes the tree's top visible row and the pane renders the
   matching window, so alignment survives scrolling; the cursor's row is
   highlighted with a reverse-video bar applied at render time, and
