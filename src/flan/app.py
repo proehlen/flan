@@ -222,6 +222,7 @@ from flan.view import (
     COMPLETE_MARKER,
     CONFLICT_MARKER,
     DEFERRED_MARKER,
+    DEPENDENCY_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
     REAL_MARKER,
@@ -794,6 +795,12 @@ class FlanApp(App):
             # across reference boundaries). Zero counts are omitted entirely.
             parts.append((f" ({view.open_count})", "dim"))
         if task is not None:
+            if task.depends_on:
+                # Dependency badge: bare marker for one dependency, marker
+                # plus count for several.
+                count = len(task.depends_on)
+                suffix = str(count) if count > 1 else ""
+                parts.append((f" {DEPENDENCY_MARKER}{suffix}", "dim"))
             if task.status == TaskStatus.IMPLEMENTED:
                 commit = f" {task.commit[:7]}" if task.commit else ""
                 parts.append((f" {IMPLEMENTED_MARKER}{commit}", "green"))
