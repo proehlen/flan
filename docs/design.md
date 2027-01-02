@@ -365,9 +365,30 @@ Default suggestion: `./<slugified-label>`, created if missing.
   settings (hidden/truncated completed tasks never affect it) and refreshes
   on every view rebuild. Task labels never carry counts; the count renders
   dim after the folder label.
-- **Responsive layout:** in windows wider than 80 columns the detail pane
-  sits beside the tree; at 80 columns or narrower it moves below the tree.
-  The orientation switches live when the terminal is resized.
+- **Responsive layout:** in windows wider than 80 columns the dependency
+  graph panel and the detail pane sit beside the tree; at 80 columns or
+  narrower the graph panel is hidden and the detail pane moves below the
+  tree. The orientation switches live when the terminal is resized.
+- **Dependency badge:** a task with dependencies carries a dim `⛓`
+  marker after its tree label — bare for one dependency, with the count
+  appended for several (`⛓2`). Tasks without dependencies are unchanged.
+- **Dependency graph panel:** `n` toggles a panel between the tree and
+  the detail pane that renders one line per visible tree row, so graph
+  line *y* always matches tree row *y* through scrolling, expanding, and
+  collapsing. Every visible task appears as a block positioned by
+  dependency depth — tasks with no dependencies in column 0, their
+  dependents one column to the right, and so on — with box-drawing
+  connectors running from each task to the tasks that depend on it.
+  Block color mirrors task status (new unstyled, implemented green,
+  complete dim green, deferred yellow). Edges whose other endpoint is
+  not a visible row (collapsed folder, hidden completed task) are marked
+  with a dim `…` stub beside the block. The pane never scrolls itself:
+  the app pushes the tree's top visible row and the pane renders the
+  matching window, so alignment survives scrolling; the cursor's row is
+  highlighted with a reverse-video bar applied at render time, and
+  mouse-wheel over the pane scrolls the tree. The panel is hidden at 80
+  columns or narrower regardless of the toggle, and deep graphs crop at
+  the pane's width.
 - **Tabbed Settings dialog:** `S` opens a 96-column-wide dialog (capped at
   95% of the screen on narrow terminals) with **Folder status**, **Standard
   actions**, and **Custom commands** tabs. Each tab scrolls independently,
