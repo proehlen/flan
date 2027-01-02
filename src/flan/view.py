@@ -37,6 +37,7 @@ MISSING_MARKER = "⚠ missing"  # reference whose child file is missing
 IMPLEMENTED_MARKER = "⚒"  # task implemented; short commit hash follows
 COMPLETE_MARKER = "✓"  # task complete (human-confirmed)
 DEFERRED_MARKER = "⏳"  # task deferred (begin date in the future)
+DEPENDENCY_MARKER = "⛓"  # task has dependencies; count follows when > 1
 SHOW_MORE_MARKER = "…"  # additional completed tasks hidden behind a toggle
 
 

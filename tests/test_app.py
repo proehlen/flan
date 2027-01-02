@@ -26,6 +26,7 @@ from flan.view import (
     CONFLICT_MARKER,
     IMPLEMENTED_MARKER,
     MISSING_MARKER,
+    DEPENDENCY_MARKER,
     REAL_MARKER,
     SHOW_MORE_MARKER,
     VIRTUAL_MARKER,
@@ -491,6 +492,39 @@ async def test_complete_task_renders_marker(tmp_path: Path) -> None:
         tree = app.query_one("#tree", Tree)
         rendered = next(l for l in _tree_labels(tree) if "Finished" in l)
         assert COMPLETE_MARKER in rendered
+
+
+async def test_task_with_dependency_renders_badge(tmp_path: Path) -> None:
+    root = _root("parent")
+    dep = _task("Foundation", root.id)
+    task = _task("Build on it", root.id, depends_on=[dep.id])
+    _write_flan(tmp_path / "flan.toml", [root], [dep, task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        dependent = next(l for l in labels if "Build on it" in l)
+        prerequisite = next(l for l in labels if "Foundation" in l)
+        assert DEPENDENCY_MARKER in dependent
+        assert f"{DEPENDENCY_MARKER}1" not in dependent  # no count for one dep
+        assert DEPENDENCY_MARKER not in prerequisite
+
+
+async def test_task_with_multiple_dependencies_renders_count(tmp_path: Path) -> None:
+    root = _root("parent")
+    dep_a = _task("Dep A", root.id)
+    dep_b = _task("Dep B", root.id)
+    task = _task("Dependent", root.id, depends_on=[dep_a.id, dep_b.id])
+    _write_flan(tmp_path / "flan.toml", [root], [dep_a, dep_b, task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        rendered = next(l for l in _tree_labels(tree) if "Dependent" in l)
+        assert f"{DEPENDENCY_MARKER}2" in rendered
 
 
 async def test_task_detail_shows_status_and_commit(tmp_path: Path) -> None:
