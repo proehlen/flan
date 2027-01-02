@@ -1,13 +1,13 @@
 ---
 name: flan
-description: Load when working in a directory governed by a flan.toml file (Flan task/project management), when the user mentions flan tasks or issues, or when asked to record work against a tracked task. Provides read access to tasks and a limited write path (mark implemented, commit optional) via the flan CLI.
+description: Load when working in a directory governed by a flan.toml file (Flan task/project management), when the user mentions flan tasks or issues, or when asked to record work against a tracked task. Provides read access to tasks and a write path (create tasks, mark implemented, commit optional) via the flan CLI.
 ---
 
 # Flan
 
 Flan is a TUI task and project manager. Tasks live in `flan.toml` files
-distributed across the filesystem. This skill lets you read tasks and
-record work against them **without opening the TUI**.
+distributed across the filesystem. This skill lets you read tasks, create
+new tasks, and record work against them **without opening the TUI**.
 
 ## Golden rule
 
@@ -41,7 +41,70 @@ chars) and errors on ambiguous prefixes.
 description under its label. Use `flan show <id>` (or `list --json`) when
 you need the full description before starting work.
 
-## Recording work (the only write path)
+## Listing agents
+
+```sh
+flan agents                # list configured agents (id + name)
+flan agents --json         # machine-readable output
+```
+
+Use this to discover valid agent IDs for authorship and assignment.
+
+## Creating tasks
+
+When the user asks you to create new flan tasks, use `flan create`:
+
+```sh
+# Create a single task
+flan create --tasks '[{"label": "Fix the login bug"}]'
+
+# Create multiple tasks with dependencies
+flan create --tasks '[
+  {"label": "Write tests", "uuid": "a1b2c3d4-..."},
+  {"label": "Fix bug", "depends_on": ["Write tests"]}
+]'
+
+# Create from a JSON file
+flan create --file tasks.json
+
+# Override author/assignee for all created tasks
+flan create --tasks '[...]' --author vibe --assignee vibe
+
+# Target a specific folder (defaults to the current directory's node)
+flan create --tasks '[...]' --node <node-id>
+```
+
+The JSON format accepts an array of task objects. Only `label` is
+required; optional fields are `uuid`, `description`, `begin_date`,
+`target_date`, `assignee`, `author`, and `depends_on` (which accepts
+labels or UUIDs).
+
+### Choosing an author
+
+When creating tasks, you **must** set the `author` field to identify
+yourself. Determine the correct author as follows:
+
+1. **Check the current session's assigned task.** If you were invoked via
+   `flan` (e.g. the user pressed `v` on a task assigned to an agent), look
+   at that task's "Assigned to" field — use that agent ID as the author.
+2. **Match against the agents list.** Run `flan agents` and look for an
+   entry that clearly identifies the AI agent you are running as (e.g.
+   `vibe` for Mistral Vibe, `claude` for Anthropic Claude).
+3. **If neither yields a clear match, stop and ask the user** which agent
+   the new tasks should be authored by. Do not guess.
+
+Pass the chosen agent ID via `--author <id>` or per-task via the `author`
+field in the JSON.
+
+### Task creation guidelines
+
+- **Keep labels short.** Avoid very long task labels — they are harder to
+  scan in the tree view. Put detail in the description instead.
+- **Generate your own UUIDs** when creating multiple tasks with
+  dependencies between them. This lets you reference tasks by UUID in
+  `depends_on` rather than by label, which is more reliable.
+
+## Recording work
 
 When you finish work on a task, mark it implemented:
 
@@ -74,6 +137,14 @@ when you report back.
 human, who does it in the TUI. The CLI intentionally offers no command
 for it. Do not attempt to set `complete` by any other means (including
 hand-editing the file).
+
+## Actions reserved for the human (TUI only)
+
+The following actions must **only** be performed by the human user via the
+TUI and must not be added to the CLI:
+
+- Deleting and editing tasks
+- Changing the status of tasks to anything other than `implemented`
 
 ## Typical workflow
 

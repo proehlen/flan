@@ -8,6 +8,8 @@ Subcommands (bare ``flan`` still launches the TUI):
   commit hash
 - ``flan restart``   — return a task to new (preserves the commit hash)
 - ``flan session``   — record or clear an AI session ID on a task
+- ``flan agents``    — list configured agents in the governing flan file
+- ``flan create``    — create one or more new tasks
 
 The session ID enables the TUI's "Resume session?" prompt: when the AI
 standard action has a ``resume_command`` configured and the selected task
@@ -29,9 +31,11 @@ import sys
 from pathlib import Path
 
 from flan.discovery import DiscoveryError, discover
+from flan.importer import ImportError, ImportTaskSpec, import_tasks, parse_import_text
 from flan.model import FlanFile, Node, Task, TaskStatus, ValidationError
 from flan.operations import (
     OperationError,
+    add_task,
     save_file,
     set_task_session_id,
     set_task_status,
@@ -305,11 +309,123 @@ def cmd_session(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agents(args: argparse.Namespace) -> int:
+    result = load_governing(Path(args.dir))
+    flan_file = result.flan_file
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "file": str(flan_file.path),
+                    "agents": [
+                        {"id": a.id, "name": a.name}
+                        for a in flan_file.agents.values()
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"Flan file: {flan_file.path}")
+    if not flan_file.agents:
+        print("No agents configured.")
+        return 0
+    for agent in flan_file.agents.values():
+        print(f"{agent.id}  {agent.name}")
+    return 0
+
+
+def cmd_create(args: argparse.Namespace) -> int:
+    result = load_governing(Path(args.dir))
+    flan_file = result.flan_file
+
+    # Determine target node: explicit --node, or the matched node from discovery
+    if args.node:
+        node_id = args.node
+        if node_id not in flan_file.nodes:
+            # Try prefix match
+            matches = [n for n in flan_file.nodes.values() if n.id.startswith(node_id)]
+            if not matches:
+                raise CliError(f"No node matching '{node_id}' in {flan_file.path}")
+            if len(matches) > 1:
+                ids = ", ".join(n.id[:SHORT_ID_LENGTH] for n in matches)
+                raise CliError(f"Ambiguous node ID '{node_id}': {ids}")
+            node_id = matches[0].id
+    else:
+        node_id = result.matched_node.id
+
+    node = flan_file.nodes.get(node_id)
+    node_label = node.label if node else "?"
+
+    # Parse task specs from JSON (either inline or from file)
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8")
+        except OSError as e:
+            raise CliError(f"Cannot read {args.file}: {e}") from e
+    elif args.json_tasks:
+        text = args.json_tasks
+    else:
+        raise CliError("Either --file or --json must be provided")
+
+    try:
+        specs = parse_import_text(text)
+    except ImportError as e:
+        raise CliError(str(e)) from e
+
+    if not specs:
+        raise CliError("No tasks to create")
+
+    # Apply author override if provided
+    if args.author:
+        for spec in specs:
+            spec.author = args.author
+
+    # Apply assignee override if provided
+    if args.assignee:
+        for spec in specs:
+            spec.assignee = args.assignee
+
+    try:
+        import_result = import_tasks(flan_file, node_id, specs)
+        save_file(flan_file)
+    except ImportError as e:
+        raise CliError(str(e)) from e
+    except OperationError as e:
+        raise CliError(str(e)) from e
+    except ValidationError as e:
+        raise CliError(f"Validation failed: {e}") from e
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "file": str(flan_file.path),
+                    "node_id": node_id,
+                    "node_label": node_label,
+                    "created": [
+                        task_to_dict(flan_file, t) for t in import_result.tasks
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"Created {len(import_result.tasks)} task(s) in '{node_label}' ({node_id[:SHORT_ID_LENGTH]}):")
+    for task in import_result.tasks:
+        author_info = f" (by {task.author})" if task.author else ""
+        print(f"  {task.id[:SHORT_ID_LENGTH]}  {task.label}{author_info}")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Parser and entry point
 # ---------------------------------------------------------------------------
 
-CLI_COMMANDS = ("list", "show", "implement", "restart", "session")
+CLI_COMMANDS = ("list", "show", "implement", "restart", "session", "agents", "create")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -394,6 +510,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to discover the governing flan file from.",
     )
     p_session.set_defaults(func=cmd_session)
+
+    p_agents = subparsers.add_parser(
+        "agents", help="List configured agents in the governing flan file."
+    )
+    add_common(p_agents)
+    p_agents.set_defaults(func=cmd_agents)
+
+    p_create = subparsers.add_parser(
+        "create",
+        help="Create one or more new tasks from a JSON specification.",
+    )
+    p_create.add_argument(
+        "--dir",
+        default=".",
+        help="Directory to discover the governing flan file from.",
+    )
+    p_create.add_argument(
+        "--json",
+        action="store_true",
+        help="Machine-readable JSON output.",
+    )
+    p_create.add_argument(
+        "--file",
+        help="Path to a JSON file containing an array of task specs.",
+    )
+    p_create.add_argument(
+        "--tasks",
+        dest="json_tasks",
+        help="Inline JSON array of task specs (alternative to --file).",
+    )
+    p_create.add_argument(
+        "--node",
+        help="Target node ID (full or prefix). Defaults to the matched node.",
+    )
+    p_create.add_argument(
+        "--author",
+        help="Override the author for all created tasks.",
+    )
+    p_create.add_argument(
+        "--assignee",
+        help="Override the assignee for all created tasks.",
+    )
+    p_create.set_defaults(func=cmd_create)
 
     return parser
 

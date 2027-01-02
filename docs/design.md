@@ -703,6 +703,8 @@ boundary checks apply:
 | `flan implement <id> [commit]` | Set status `implemented`; the commit hash is optional — omit it when the work produced no commit |
 | `flan restart <id>` | Return to `new` (preserves the commit hash) |
 | `flan session <id> [session-id]` | Record an AI session ID on a task; omit the session ID to clear it |
+| `flan agents [--json]` | List configured agents (id + name) in the governing flan file |
+| `flan create [--file F] [--tasks JSON] [--node ID] [--author A] [--assignee A] [--json]` | Create one or more tasks from a JSON spec (same format as TUI import) |
 
 - Task IDs accept git-style short prefixes (8 hex chars); ambiguous
   prefixes are refused with the candidate list.
@@ -715,21 +717,49 @@ boundary checks apply:
   the CLI's surface, not a security boundary — the CLI cannot distinguish
   human from agent.
 
+### Agent task creation
+
+The `flan create` subcommand lets AI agents create new tasks on behalf of
+the user. It accepts the same JSON format as the TUI import (key `I`):
+a flat array of task objects where only `label` is required and `uuid`,
+`description`, `begin_date`, `target_date`, `assignee`, `author`, and
+`depends_on` are optional. Dependencies resolve by label or UUID against
+the batch first, then existing tasks — same rules as the importer.
+
+The `--author` flag (or per-task `author` field) records which agent
+created the task. The TUI tree appends `by <author>` to the task label
+when the author differs from the current user, making agent-created
+tasks visible at a glance. The skill file instructs agents to determine
+the correct author from (a) the currently assigned task's assignee, or
+(b) a matching entry in `flan agents`, and to stop and ask the user when
+neither yields a clear match.
+
 ### Skill file
 
 `skills/flan/SKILL.md` (canonical copy in this repo) instructs agents:
-never hand-edit flan files, read via `list`/`show`, record work via
-`implement`, never mark `complete`. The commit hash argument to
-`implement` is optional: the skill tells agents **not** to create
-commits or invent work just to have a hash to record, and to pass a
-hash only when the implementation naturally produced one. When a hash
-was recorded, the skill directs agents to keep it current: if further
-commits land on the branch after the initial `flan implement`, the
-agent re-runs `flan implement <id> <latest-commit>` proactively so the
-task always points at the final commit, without asking the user each
-time. The skill is installed as a symlink at `~/.vibe/skills/flan/` so
-it loads in *every* project governed by a flan file (e.g. via
-`~/flan.toml`), not just in this repo.
+never hand-edit flan files, read via `list`/`show`, create tasks via
+`create` (when the user asks), record work via `implement`, never mark
+`complete`. The commit hash argument to `implement` is optional: the
+skill tells agents **not** to create commits or invent work just to have
+a hash to record, and to pass a hash only when the implementation
+naturally produced one. When a hash was recorded, the skill directs
+agents to keep it current: if further commits land on the branch after
+the initial `flan implement`, the agent re-runs
+`flan implement <id> <latest-commit>` proactively so the task always
+points at the final commit, without asking the user each time.
+
+For task creation, the skill instructs agents to:
+- Determine the author from the current session's assigned task or by
+  matching against `flan agents`; stop and ask the user if no clear
+  match exists.
+- Keep labels short and generate their own UUIDs when creating tasks
+  with dependencies.
+- Never delete/edit tasks or set statuses other than `implemented` —
+  those remain human-only via the TUI.
+
+The skill is installed as a symlink at `~/.vibe/skills/flan/` so it loads
+in *every* project governed by a flan file (e.g. via `~/flan.toml`), not
+just in this repo.
 
 ## Task import
 

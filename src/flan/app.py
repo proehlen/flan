@@ -823,6 +823,12 @@ class FlanApp(App):
         if task is not None and task.assignee is not None:
             parts.append((f"[{task.assignee}] ", "dim cyan"))
         parts.append((view.label, label_style))
+        if (
+            task is not None
+            and task.author is not None
+            and task.author != get_user()
+        ):
+            parts.append((f" by {task.author}", "dim italic"))
         if not view.is_task and view.open_count:
             # Folder label carries the count of non-completed, non-deferred
             # tasks in its whole subtree (aggregated up from descendants,
@@ -3494,11 +3500,12 @@ def main() -> None:
     DIRECTORY (default: the current working directory).
 
     Agent/script subcommands (``flan list``, ``flan show``,
-    ``flan implement``, ``flan restart``) are routed to the CLI; see
+    ``flan implement``, ``flan restart``, ``flan session``,
+    ``flan agents``, ``flan create``) are routed to the CLI; see
     ``flan --help``.
     """
     args = sys.argv[1:]
-    if args and args[0] in ("list", "show", "implement", "restart", "session"):
+    if args and args[0] in ("list", "show", "implement", "restart", "session", "agents", "create"):
         from flan.cli import cli_main
 
         sys.exit(cli_main(args))

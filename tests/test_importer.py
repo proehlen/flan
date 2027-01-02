@@ -53,6 +53,7 @@ def test_parse_all_fields() -> None:
             "begin_date": "2025-01-15",
             "target_date": "2025-02-20",
             "assignee": "vibe",
+            "author": "claude",
             "depends_on": ["Other task"],
         }
     ])
@@ -64,7 +65,18 @@ def test_parse_all_fields() -> None:
     assert s.begin_date is not None and s.begin_date.isoformat() == "2025-01-15"
     assert s.target_date is not None and s.target_date.isoformat() == "2025-02-20"
     assert s.assignee == "vibe"
+    assert s.author == "claude"
     assert s.depends_on == ["Other task"]
+
+
+def test_parse_author_field() -> None:
+    specs = parse_import_text('[{"label": "Task", "author": "vibe"}]')
+    assert specs[0].author == "vibe"
+
+
+def test_parse_author_absent_defaults_to_none() -> None:
+    specs = parse_import_text('[{"label": "Task"}]')
+    assert specs[0].author is None
 
 
 def test_parse_multiple_tasks() -> None:
