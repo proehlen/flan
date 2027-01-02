@@ -156,9 +156,11 @@ class TaskFormModal(ModalScreen[TaskFormResult | None]):
     across any status change made in the same submit.
 
     The assignee Select offers the file's agent master list plus a blank
-    option. If the current assignee is not in the master list (free text
-    entered previously), it is included as an extra option so it can be
-    seen and cleared.
+    option. The logged-in user (``current_user``) is always included as
+    an implicit option — they don't need to be in the master list. If the
+    current assignee is not in the master list and not the current user
+    (free text entered previously), it is included as an extra option so
+    it can be seen and cleared.
 
     The form has two responsive layouts, switched live on terminal
     resize via the ``wide`` class (threshold: NARROW_FORM_MAX_WIDTH):
@@ -301,6 +303,7 @@ TaskFormModal.wide #buttons Button {
         recurrence_unit: RecurrenceUnit | None = None,
         agents: list[Agent] | None = None,
         commit: str = "",
+        current_user: str | None = None,
     ) -> None:
         super().__init__()
         self._title = title
@@ -315,12 +318,17 @@ TaskFormModal.wide #buttons Button {
         self._recurrence_interval = recurrence_interval
         self._recurrence_unit = recurrence_unit
         self._agents = agents or []
+        self._current_user = current_user
 
     def compose(self) -> ComposeResult:
-        # Build assignee options: blank + master list + current value if
-        # it is a free-text value not in the master list.
+        # Build assignee options: blank + current user (if not in master
+        # list) + master list + current value if it is a free-text value
+        # not already covered.
         assignee_options: list[tuple[str, str]] = [("—", self._UNASSIGNED)]
         known_ids = {a.id for a in self._agents}
+        if self._current_user is not None and self._current_user not in known_ids:
+            assignee_options.append((self._current_user, self._current_user))
+            known_ids.add(self._current_user)
         for agent in self._agents:
             assignee_options.append((f"{agent.name} ({agent.id})", agent.id))
         if (

@@ -33,7 +33,7 @@ from flan.view import build_view
 
 def _write_flan(path: Path, nodes: list[Node], tasks: list[Task] | None = None) -> FlanFile:
     path.parent.mkdir(parents=True, exist_ok=True)
-    ff = FlanFile(path=path)
+    ff = FlanFile(path=path, format_version=1)
     for node in nodes:
         ff.nodes[node.id] = node
     for task in tasks or []:
@@ -51,6 +51,7 @@ def _virtual(label: str, parent_id: str) -> Node:
 
 
 def _task(label: str, node_id: str, **kwargs) -> Task:
+    kwargs.setdefault("author", "peter")
     return Task(id=str(uuid.uuid4()), node=node_id, label=label, **kwargs)
 
 
@@ -73,12 +74,13 @@ def test_task_state_captures_all_persisted_fields() -> None:
         status_changed_at=ts,
         depends_on=["dep1", "dep2"],
         assignee="vibe",
+        author="peter",
         session_id="sess-123",
     )
     state = _task_state(t)
     assert state == (
         "Label", "Desc", None, None, TaskStatus.IMPLEMENTED, "abc123", ts,
-        ("dep1", "dep2"), "vibe", "sess-123",
+        ("dep1", "dep2"), "vibe", "peter", "sess-123",
     )
 
 

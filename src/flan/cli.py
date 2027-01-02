@@ -117,6 +117,7 @@ def task_to_dict(flan_file: FlanFile, task: Task) -> dict:
         "node_id": task.node,
         "node_label": node.label if node else None,
         "assignee": task.assignee,
+        "author": task.author,
         "session_id": task.session_id,
         "deferred": task.is_deferred(),
         "recurrence": recurrence,
@@ -217,6 +218,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     print(f"Node:           {node.label if node else '?'} ({task.node[:SHORT_ID_LENGTH]})")
     print(f"Status:         {status}")
     print(f"Assignee:       {task.assignee or '-'}")
+    print(f"Author:         {task.author or '-'}")
     print(f"Session ID:     {task.session_id or '-'}")
     print(f"Status changed: {task.status_changed_at.isoformat() if task.status_changed_at else '-'}")
     print(f"Commit:         {task.commit or '-'}")
