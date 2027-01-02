@@ -3501,11 +3501,11 @@ def main() -> None:
 
     Agent/script subcommands (``flan list``, ``flan show``,
     ``flan implement``, ``flan restart``, ``flan session``,
-    ``flan agents``, ``flan create``) are routed to the CLI; see
-    ``flan --help``.
+    ``flan agents``, ``flan nodes``, ``flan create``) are routed to the
+    CLI; see ``flan --help``.
     """
     args = sys.argv[1:]
-    if args and args[0] in ("list", "show", "implement", "restart", "session", "agents", "create"):
+    if args and args[0] in ("list", "show", "implement", "restart", "session", "agents", "nodes", "create"):
         from flan.cli import cli_main
 
         sys.exit(cli_main(args))

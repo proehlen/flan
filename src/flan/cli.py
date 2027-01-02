@@ -9,6 +9,7 @@ Subcommands (bare ``flan`` still launches the TUI):
 - ``flan restart``   — return a task to new (preserves the commit hash)
 - ``flan session``   — record or clear an AI session ID on a task
 - ``flan agents``    — list configured agents in the governing flan file
+- ``flan nodes``     — list folders/nodes in the governing flan file
 - ``flan create``    — create one or more new tasks
 
 The session ID enables the TUI's "Resume session?" prompt: when the AI
@@ -337,6 +338,91 @@ def cmd_agents(args: argparse.Namespace) -> int:
     return 0
 
 
+def _node_depth(flan_file: FlanFile, node: Node) -> int:
+    """Return the depth of a node in the tree (root = 0)."""
+    depth = 0
+    current = node
+    while current.parent is not None:
+        depth += 1
+        parent = flan_file.nodes.get(current.parent)
+        if parent is None:
+            break
+        current = parent
+    return depth
+
+
+def cmd_nodes(args: argparse.Namespace) -> int:
+    result = load_governing(Path(args.dir))
+    flan_file = result.flan_file
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "file": str(flan_file.path),
+                    "matched_node": {
+                        "id": result.matched_node.id,
+                        "label": result.matched_node.label,
+                    },
+                    "nodes": [
+                        {
+                            "id": n.id,
+                            "short_id": n.id[:SHORT_ID_LENGTH],
+                            "label": n.label,
+                            "kind": n.kind.value,
+                            "parent_id": n.parent,
+                            "path": n.path,
+                            "depth": _node_depth(flan_file, n),
+                        }
+                        for n in flan_file.nodes.values()
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"Flan file: {flan_file.path}")
+    print(
+        f"Focus: {result.matched_node.label} "
+        f"({result.matched_node.id[:SHORT_ID_LENGTH]})"
+    )
+    print()
+    # Sort nodes into tree order: walk from root, depth-first
+    ordered: list[Node] = []
+
+    def walk(node_id: str) -> None:
+        node = flan_file.nodes.get(node_id)
+        if node is None:
+            return
+        ordered.append(node)
+        for child in flan_file.children_of(node_id):
+            walk(child.id)
+
+    walk(flan_file.root.id)
+
+    for node in ordered:
+        depth = _node_depth(flan_file, node)
+        indent = "  " * depth
+        kind_marker = {
+            "root": "",
+            "virtual": "◇ ",
+            "real": "📁 ",
+            "reference": "📄 ",
+        }.get(node.kind.value, "")
+        path_info = f"  -> {node.path}" if node.path else ""
+        matched = (
+            "  (cwd matches here)"
+            if node.id == result.matched_node.id
+            else ""
+        )
+        print(
+            f"{indent}{node.id[:SHORT_ID_LENGTH]}  "
+            f"{kind_marker}{node.label}{path_info}{matched}"
+        )
+    return 0
+
+
 def cmd_create(args: argparse.Namespace) -> int:
     result = load_governing(Path(args.dir))
     flan_file = result.flan_file
@@ -425,7 +511,7 @@ def cmd_create(args: argparse.Namespace) -> int:
 # Parser and entry point
 # ---------------------------------------------------------------------------
 
-CLI_COMMANDS = ("list", "show", "implement", "restart", "session", "agents", "create")
+CLI_COMMANDS = ("list", "show", "implement", "restart", "session", "agents", "nodes", "create")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -516,6 +602,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(p_agents)
     p_agents.set_defaults(func=cmd_agents)
+
+    p_nodes = subparsers.add_parser(
+        "nodes", help="List folders/nodes in the governing flan file."
+    )
+    add_common(p_nodes)
+    p_nodes.set_defaults(func=cmd_nodes)
 
     p_create = subparsers.add_parser(
         "create",

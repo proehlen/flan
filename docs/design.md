@@ -704,6 +704,7 @@ boundary checks apply:
 | `flan restart <id>` | Return to `new` (preserves the commit hash) |
 | `flan session <id> [session-id]` | Record an AI session ID on a task; omit the session ID to clear it |
 | `flan agents [--json]` | List configured agents (id + name) in the governing flan file |
+| `flan nodes [--json]` | List all folders/nodes as a tree, with kind, path, and cwd-match indicator |
 | `flan create [--file F] [--tasks JSON] [--node ID] [--author A] [--assignee A] [--json]` | Create one or more tasks from a JSON spec (same format as TUI import) |
 
 - Task IDs accept git-style short prefixes (8 hex chars); ambiguous
@@ -734,6 +735,19 @@ the correct author from (a) the currently assigned task's assignee, or
 (b) a matching entry in `flan agents`, and to stop and ask the user when
 neither yields a clear match.
 
+### Task targeting
+
+By default, `flan create` targets the node matching the current working
+directory (via `match_node` in discovery.py). This only works when the
+project directory is a tracked **real** or **reference** node — if it
+isn't, tasks silently fall back to the root node. The `flan nodes`
+subcommand lists all folders as a tree with kind, path, and a
+`(cwd matches here)` indicator, so agents can discover available
+targets and pass `--node <id>` explicitly. The skill file instructs
+agents to always run `flan nodes` before creating tasks, and to stop
+and ask the user when no node looks appropriate rather than defaulting
+to root.
+
 ### Skill file
 
 `skills/flan/SKILL.md` (canonical copy in this repo) instructs agents:
@@ -749,6 +763,9 @@ the initial `flan implement`, the agent re-runs
 points at the final commit, without asking the user each time.
 
 For task creation, the skill instructs agents to:
+- Run `flan nodes` before creating tasks to verify the target folder;
+  stop and ask the user if no node looks appropriate rather than
+  defaulting to root.
 - Determine the author from the current session's assigned task or by
   matching against `flan agents`; stop and ask the user if no clear
   match exists.

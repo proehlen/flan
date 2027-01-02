@@ -50,6 +50,19 @@ flan agents --json         # machine-readable output
 
 Use this to discover valid agent IDs for authorship and assignment.
 
+## Listing folders/nodes
+
+```sh
+flan nodes                 # list all folders/nodes as a tree
+flan nodes --json          # machine-readable output
+```
+
+Use this to discover available target folders before creating tasks.
+The output shows each node's ID, label, kind (root/virtual/real/
+reference), filesystem path (for real/reference nodes), and tree
+position. The node matching your current directory is marked with
+`(cwd matches here)`.
+
 ## Creating tasks
 
 When the user asks you to create new flan tasks, use `flan create`:
@@ -78,6 +91,26 @@ The JSON format accepts an array of task objects. Only `label` is
 required; optional fields are `uuid`, `description`, `begin_date`,
 `target_date`, `assignee`, `author`, and `depends_on` (which accepts
 labels or UUIDs).
+
+### Choosing a target folder
+
+Tasks are created in a **node** (folder) within the flan file. By
+default, `flan create` targets the node matching your current working
+directory — but this only works if the project directory is a tracked
+**real** or **reference** node. If it isn't, tasks silently fall back
+to the root node, mixed in with unrelated tasks.
+
+**Before creating tasks, always verify the target:**
+
+1. Run `flan nodes` to see all available folders and which one matches
+   your current directory (look for `(cwd matches here)`).
+2. If the matched node is the correct project folder, proceed with
+   `flan create` (no `--node` needed).
+3. If a different node is the right target, pass `--node <id>`
+   explicitly.
+4. **If no node looks appropriate for the task, stop and ask the
+   user** where the task should go. Do not create tasks at the root
+   node by default — that usually means the targeting failed silently.
 
 ### Choosing an author
 

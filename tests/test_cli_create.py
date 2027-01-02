@@ -77,6 +77,90 @@ def test_agents_no_flan_file(tmp_path: Path, capsys: pytest.CaptureFixture) -> N
 
 
 # ---------------------------------------------------------------------------
+# nodes
+# ---------------------------------------------------------------------------
+
+
+def test_nodes_lists_tree(project: Path, capsys: pytest.CaptureFixture) -> None:
+    code, out, _ = run_cli(capsys, ["nodes", "--dir", str(project)])
+    assert code == 0
+    assert "Flan file:" in out
+    assert "Focus:" in out
+    assert "proj" in out  # root label
+    assert "Backend" in out  # virtual folder
+    assert "◇" in out  # virtual marker
+
+
+def test_nodes_shows_cwd_match(project: Path, capsys: pytest.CaptureFixture) -> None:
+    code, out, _ = run_cli(capsys, ["nodes", "--dir", str(project)])
+    assert code == 0
+    assert "(cwd matches here)" in out
+
+
+def test_nodes_json(project: Path, capsys: pytest.CaptureFixture) -> None:
+    code, out, _ = run_cli(capsys, ["nodes", "--dir", str(project), "--json"])
+    assert code == 0
+    data = json.loads(out)
+    assert data["file"] == str(project / "flan.toml")
+    assert "matched_node" in data
+    assert "nodes" in data
+    labels = {n["label"] for n in data["nodes"]}
+    assert "proj" in labels
+    assert "Backend" in labels
+    # Check node fields
+    backend = next(n for n in data["nodes"] if n["label"] == "Backend")
+    assert backend["kind"] == "virtual"
+    assert backend["path"] is None
+    assert "depth" in backend
+    assert "short_id" in backend
+    assert "parent_id" in backend
+
+
+def test_nodes_shows_real_folder_path(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    sub = proj / "sub"
+    sub.mkdir()
+    ff = new_file(proj / "flan.toml", "proj")
+    from flan.operations import add_real_folder
+    add_real_folder(ff, ff.root.id, "Sub", sub)
+    save(ff)
+
+    code, out, _ = run_cli(capsys, ["nodes", "--dir", str(proj)])
+    assert code == 0
+    assert "📁" in out  # real folder marker
+    assert "sub" in out  # path shown
+
+
+def test_nodes_no_flan_file(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    code, _, err = run_cli(capsys, ["nodes", "--dir", str(tmp_path)])
+    assert code == 1
+    assert "No flan.toml found" in err
+
+
+def test_nodes_nested_hierarchy(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    ff = new_file(proj / "flan.toml", "proj")
+    parent = add_virtual_folder(ff, ff.root.id, "Parent")
+    add_virtual_folder(ff, parent.id, "Child")
+    save(ff)
+
+    code, out, _ = run_cli(capsys, ["nodes", "--dir", str(proj)])
+    assert code == 0
+    assert "Parent" in out
+    assert "Child" in out
+    # Child should be indented under Parent
+    lines = out.splitlines()
+    parent_line = next(l for l in lines if "Parent" in l)
+    child_line = next(l for l in lines if "Child" in l)
+    # Child line should have more leading whitespace than parent
+    parent_indent = len(parent_line) - len(parent_line.lstrip())
+    child_indent = len(child_line) - len(child_line.lstrip())
+    assert child_indent > parent_indent
+
+
+# ---------------------------------------------------------------------------
 # create — basic
 # ---------------------------------------------------------------------------
 
