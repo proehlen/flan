@@ -45,6 +45,7 @@ class ImportTaskSpec:
     begin_date: date | None = None
     target_date: date | None = None
     assignee: str | None = None
+    author: str | None = None  # task author; defaults to current user if absent
     depends_on: list[str] = field(default_factory=list)  # labels or UUIDs, unresolved
 
 
@@ -165,6 +166,7 @@ def parse_import_text(text: str) -> list[ImportTaskSpec]:
                 begin_date=_parse_date(item.get("begin_date"), "begin_date", i),
                 target_date=_parse_date(item.get("target_date"), "target_date", i),
                 assignee=_parse_optional_str(item.get("assignee"), "assignee", i),
+                author=_parse_optional_str(item.get("author"), "author", i),
                 depends_on=depends_on,
             )
         )
@@ -384,6 +386,7 @@ def import_tasks(
             begin_date=spec.begin_date,
             target_date=spec.target_date,
             assignee=spec.assignee,
+            author=spec.author,
             task_id=spec.uuid,
         )
         result.tasks.append(task)

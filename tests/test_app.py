@@ -2265,3 +2265,59 @@ async def test_resize_switches_layout_live(tmp_path: Path) -> None:
         assert not main.has_class("narrow")
         assert detail.region.y == tree.region.y
         assert detail.region.x >= tree.region.x + tree.region.width
+
+
+# ---------------------------------------------------------------------------
+# Authorship display in tree labels
+# ---------------------------------------------------------------------------
+
+
+async def test_tree_shows_author_when_different_from_current_user(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Tasks authored by someone other than the current user show 'by <author>'."""
+    import json
+
+    # Set the current user to "peter"
+    isolated_flan_config.write_text(
+        json.dumps({"status_command": "", "user": "peter"}), encoding="utf-8"
+    )
+
+    root = _root("my-project")
+    task_by_other = _task("Other task", root.id, author="vibe")
+    task_by_me = _task("My task", root.id, author="peter")
+    _write_flan(tmp_path / "flan.toml", [root], [task_by_other, task_by_me])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        # Task by another author shows the "by <author>" suffix
+        assert any("Other task by vibe" in l for l in labels)
+        # Task by the current user does not
+        assert any("My task" in l for l in labels)
+        assert not any("My task by" in l for l in labels)
+
+
+async def test_tree_no_author_suffix_when_author_matches_current_user(
+    tmp_path: Path, isolated_flan_config: Path
+) -> None:
+    """Tasks authored by the current user don't show a 'by' suffix."""
+    import json
+
+    isolated_flan_config.write_text(
+        json.dumps({"status_command": "", "user": "peter"}), encoding="utf-8"
+    )
+
+    root = _root("my-project")
+    task = _task("My task", root.id, author="peter")
+    _write_flan(tmp_path / "flan.toml", [root], [task])
+
+    app = FlanApp(start=tmp_path)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        tree = app.query_one("#tree", Tree)
+        labels = _tree_labels(tree)
+        assert any("My task" in l for l in labels)
+        assert not any(" by " in l for l in labels if "My task" in l)
